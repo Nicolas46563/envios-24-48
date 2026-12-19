@@ -36,7 +36,7 @@ export function calleYAltura(dir) {
 }
 
 export function consultaGeoref(p) {
-  const q = { direccion: calleYAltura(p.direccion), max: 1, campos: 'basico' };
+  const q = { direccion: calleYAltura(p.direccion), max: 1, campos: 'nomenclatura,ubicacion.lat,ubicacion.lon' };
   if (esCaba(p.barrio)) q.provincia = '02';
   else q.localidad_censal = p.barrio;
   return q;
@@ -69,7 +69,7 @@ export async function geocodificar(lista, { fetch: f = fetch, avance = () => {},
     const p = lista[i];
     const q = calleYAltura(p.direccion) + ', ' + (esCaba(p.barrio) ? 'Ciudad Autónoma de Buenos Aires' : p.barrio + ', Buenos Aires') + ', Argentina';
     try {
-      const r = await f(PHOTON + '?limit=1&lang=es&lat=-34.61&lon=-58.44&q=' + encodeURIComponent(q));
+      const r = await f(PHOTON + '?limit=1&lat=-34.61&lon=-58.44&q=' + encodeURIComponent(q));
       const j = await r.json();
       const ft = j.features && j.features[0];
       if (ft && ft.geometry) {
