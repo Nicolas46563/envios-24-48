@@ -25,8 +25,10 @@ label{display:block;font-size:14px;color:var(--mute);margin:8px 0 4px}
 .row.sp{justify-content:space-between}
 .pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;border:1px solid var(--line);white-space:nowrap}
 .pill.ret{border-color:var(--acc);color:var(--acc)}.pill.ent{border-color:var(--ok);color:var(--ok)}
+.pill.fal{border-color:var(--err);color:var(--err)}.pill.dev{color:var(--mute)}
+.warn{color:var(--err)}
 .pk{border-top:1px solid var(--line);padding:12px 0}.pk:first-child{border-top:0;padding-top:0}
-.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:12px}
 .nums div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
 .nums b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
 .phone{max-width:480px;margin:0 auto}

@@ -33,14 +33,21 @@ export function telWa(t) {
   if (n.length === 10) return '549' + n;
   return n;
 }
+export const MAX_INTENTOS = 2;
+export const MOTIVOS = { ausente: 'No estaba', no_atiende: 'No atendió', direccion: 'Dirección mal', rechazado: 'Lo rechazó', otro: 'Otro motivo' };
+const ultimoIntento = p => { const l = p.intentos || []; return l.length ? l[l.length - 1] : null; };
 export function estado(p) {
   if (p.entregado) return ['ent', 'Entregado'];
+  if (p.devolucion && p.devolucion.hecha) return ['dev', 'Devuelto'];
+  if (p.devolucion) return ['fal', 'Para devolver'];
+  const ui = ultimoIntento(p);
+  if (ui && (!p.llegando || ui.t >= p.llegando.t)) return ['fal', 'Reintentar · ' + (p.intentos || []).length + '° intento fallido'];
   if (p.llegando) return ['ret', 'Llegando'];
   if (p.retirado) return ['ret', 'En camino'];
   return ['', 'Sin retirar'];
 }
 export function tenedor(p) {
-  if (!p.retirado || p.entregado) return null;
+  if (!p.retirado || p.entregado || (p.devolucion && p.devolucion.hecha)) return null;
   const ps = p.pases || [];
   if (ps.length) { const u = ps[ps.length - 1]; return u.tipo === 'deposito' ? 'Depósito' : u.a; }
   return p.retirado.chofer;
@@ -54,6 +61,11 @@ export function historia(x) {
     h += mapa(q, 'dónde');
   });
   if (x.llegando && !x.entregado) h += ' · avisó que llega ' + esc(hora(x.llegando.t)) + mapa(x.llegando, 'dónde');
+  (x.intentos || []).forEach((q, i) => {
+    h += ' · ' + (i + 1) + '° intento: ' + esc(MOTIVOS[q.motivo] || q.motivo) + (q.nota ? ' (' + esc(q.nota) + ')' : '') + ', ' + esc(q.chofer) + ' ' + esc(fecha(q.t)) + ' ' + esc(hora(q.t)) + mapa(q, 'dónde');
+  });
+  if (x.devolucion && !x.devolucion.hecha) h += ' · para devolver a ' + esc(x.vendedor);
+  if (x.devolucion && x.devolucion.hecha) h += ' · devolvió ' + esc(x.devolucion.hecha.chofer) + ' ' + esc(fecha(x.devolucion.hecha.t)) + ' ' + esc(hora(x.devolucion.hecha.t)) + mapa(x.devolucion.hecha, 'dónde');
   if (x.entregado) h += ' · entregó ' + esc(x.entregado.chofer) + ' ' + esc(hora(x.entregado.t)) + mapa(x.entregado, 'dónde');
   return h;
 }
@@ -263,6 +275,14 @@ function enlazarCliente(app) {
     try { await api.actualizar(x.id, { confirmacion: { enviada: cf.enviada || null, respuesta: b.dataset.r, t: Date.now() } }); } catch { b.disabled = false; }
   });
 }
+function avisoFallo(p, motivo, devolver) {
+  const el = $('avisofal'); if (!el) return;
+  const nombre = String(p.destinatario || '').split(' ')[0], n = telWa(p.tel);
+  const txt = motivo === 'direccion'
+    ? `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Tengo tu envío ${p.codigo} pero no encuentro la dirección ${p.direccion}. ¿Me pasás la dirección exacta o una referencia?`
+    : `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Pasé con tu envío ${p.codigo} por ${p.direccion} y no pude entregarlo. ${devolver ? '¿Me escribís para coordinar? Si no, vuelve a ' + p.vendedor + '.' : 'Vuelvo a intentar el próximo día hábil. ¿Me confirmás un horario o si alguien lo puede recibir?'}`;
+  el.innerHTML = `<a class="btn main" style="width:100%;margin-top:10px" target="_blank" rel="noopener" href="${esc('https://wa.me/' + n + '?text=' + encodeURIComponent(txt))}">Avisar al cliente por WhatsApp</a>`;
+}
 const linkMapa = p => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.direccion + ', ' + p.barrio + ', Buenos Aires')}`;
 
 // ---------- escáner en vivo ----------
@@ -349,7 +369,8 @@ export async function abrirEscaner({ titulo, alLeer, boton }) {
 // ---------- vistas ----------
 function vistaRuta(app) {
   const me = yo(), lote = leerLote();
-  const mios = Object.values(todos()).filter(p => tenedor(p) === me).sort((a, b) => a.retirado.t - b.retirado.t);
+  const tengo = Object.values(todos()).filter(p => tenedor(p) === me).sort((a, b) => a.retirado.t - b.retirado.t);
+  const mios = tengo.filter(p => !p.devolucion), aDevolver = tengo.filter(p => p.devolucion);
   const hechos = Object.values(paq).filter(p => p.entregado && p.entregado.chofer === me && diaDe(p.entregado.t) === hoy()).length;
   const ids = lote.ids.filter(id => { const p = todos()[id]; return !p || (!p.entregado && tenedor(p) !== me); });
   const tipo = id => { const p = todos()[id]; if (!p) return ''; const h = tenedor(p); return !p.retirado ? 'para retirar' : h === 'Depósito' ? 'lo tomás del depósito' : 'lo tomás de ' + h; };
@@ -372,8 +393,10 @@ function vistaRuta(app) {
         <div style="flex:1 1 150px"><label for="cod" style="margin-top:0">O escribí el código</label><input id="cod" placeholder="ENV-XXXXX" autocomplete="off" autocapitalize="characters"></div>
         <button type="submit">Abrir</button></form>
     </div>
+    ${aDevolver.length ? `<div class="card"><h2>Para devolver (${aDevolver.length})</h2>${aDevolver.map(p => `<div class="row sp pk"><span><b>${esc(p.codigo)}</b> <span class="small mute">a ${esc(p.vendedor)} · ${esc(MOTIVOS[(ultimoIntento(p) || {}).motivo] || '')}</span></span><a class="btn" href="#p/${esc(p.id)}/a">Abrir</a></div>`).join('')}</div>` : ''}
     ${mios.map(p => `<div class="card">
       <div class="row sp"><b>${esc(p.codigo)}</b><span class="resp ${p.confirmacion && p.confirmacion.respuesta === 'manana' ? 'm' : ''} small">${esc(resp(p))}</span></div>
+      ${ultimoIntento(p) ? `<div class="small resp m">Reintento · antes: ${esc(MOTIVOS[ultimoIntento(p).motivo] || '')}${ultimoIntento(p).nota ? ' (' + esc(ultimoIntento(p).nota) + ')' : ''}</div>` : ''}
       <div>${esc(p.destinatario)}</div><div class="mute">${esc(p.direccion)}, ${esc(p.barrio)}${p.entre ? ' · entre ' + esc(p.entre) : ''}</div>
       <div class="row" style="margin-top:8px"><a class="btn" target="_blank" rel="noopener" href="${esc(linkMapa(p))}">Cómo llegar</a><a class="btn" href="#p/${esc(p.id)}/a">Abrir para entregar</a></div>
       ${bloqueCliente(p)}</div>`).join('') || '<div class="card"><p class="mute">No tenés paquetes en camino.</p></div>'}
@@ -384,6 +407,7 @@ function vistaRuta(app) {
     const p = await buscar(id);
     if (!p) return avisar(id + ' no está cargado.', false);
     if (p.entregado) return avisar(id + ' ya está entregado.', false);
+    if (p.devolucion && p.devolucion.hecha) return avisar(id + ' ya se devolvió al vendedor.', false);
     if (tenedor(p) === me) return avisar(id + ' ya lo tenés vos.', false);
     const l = leerLote();
     if (l.ids.includes(id)) return avisar(id + ' ya está en la lista.', false);
@@ -403,7 +427,7 @@ function vistaRuta(app) {
     const pos = await ubicar(); let ok = 0; const quedan = [];
     for (const id of ids) {
       const p = await buscar(id);
-      if (!p || p.entregado || tenedor(p) === me) continue;
+      if (!p || p.entregado || (p.devolucion && p.devolucion.hecha) || tenedor(p) === me) continue;
       try { await retirar(p, pos); ok++; } catch { quedan.push(id); }
     }
     guardarLote({ on: quedan.length > 0, ids: quedan });
@@ -423,7 +447,7 @@ async function vistaPaquete(app, id, directo) {
   }
   const me = yo(), h = tenedor(p), mio = h === me, [k, t] = estado(p);
   // Retiro en curso y escaneado con la cámara del celular: se suma solo a la lista.
-  if (maneja() && !directo && !p.entregado && !mio) {
+  if (maneja() && !directo && !p.entregado && !(p.devolucion && p.devolucion.hecha) && !mio) {
     const l = leerLote();
     if (l.on) {
       if (!l.ids.includes(id)) { l.ids.push(id); guardarLote(l); pitido(); }
@@ -444,13 +468,31 @@ async function vistaPaquete(app, id, directo) {
     <div class="card">
       ${!p.retirado ? '<button class="main big" id="bret">Retiré</button>' : ''}
       ${p.entregado ? `<p class="ok">Entregado ${esc(hora(p.entregado.t))} por ${esc(p.entregado.chofer)}</p>` : ''}
-      ${p.retirado && !p.entregado && !mio ? `<p>${h === 'Depósito' ? 'Está en el depósito.' : 'Lo tiene ' + esc(h) + '.'}</p><button class="main big" id="btomo">Lo tomo yo</button>` : ''}
-      ${mio ? `<button class="main big" id="bent">Entregué</button><button style="width:100%;margin-top:8px" id="bdep">Dejar en depósito</button>` : ''}
+      ${p.devolucion && p.devolucion.hecha ? `<p class="ok">Devuelto a ${esc(p.vendedor)} ${esc(fecha(p.devolucion.hecha.t))} ${esc(hora(p.devolucion.hecha.t))}</p>` : ''}
+      ${p.retirado && !p.entregado && !mio && !(p.devolucion && p.devolucion.hecha) ? `<p>${h === 'Depósito' ? 'Está en el depósito.' : 'Lo tiene ' + esc(h) + '.'}</p><button class="main big" id="btomo">Lo tomo yo</button>` : ''}
+      ${mio && p.devolucion ? `<p class="note small">Para devolver a <b>${esc(p.vendedor)}</b>${ultimoIntento(p) ? ': ' + esc(MOTIVOS[ultimoIntento(p).motivo] || '') : ''}.</p><button class="main big" id="bdev">Devolví al vendedor</button><button style="width:100%;margin-top:8px" id="bent">Al final lo entregué al cliente</button>` : ''}
+      ${mio && !p.devolucion ? `<button class="main big" id="bent">Entregué</button>
+        <button style="width:100%;margin-top:8px" id="bfal" aria-expanded="false">No pude entregar</button>
+        <form id="ffal" class="card" hidden style="margin-top:10px">
+          <fieldset style="border:0;padding:0;margin:0"><legend class="small mute">¿Qué pasó?</legend>
+          ${Object.entries(MOTIVOS).map(([k, v], i) => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px;min-height:44px;margin:0"><input type="radio" name="motivo" value="${k}" ${i ? '' : 'checked'} style="width:auto;min-height:0">${esc(v)}</label>`).join('')}</fieldset>
+          <label for="fnota">Nota (opcional)</label><input id="fnota" placeholder="Ej.: timbre roto, vuelve a las 18" autocomplete="off">
+          <p class="small mute" style="margin-top:8px">${(p.intentos || []).length + 1 >= MAX_INTENTOS ? 'Es el ' + ((p.intentos || []).length + 1) + '° intento: pasa a devolución al vendedor.' : 'Queda para reintentar. Si lo rechazó, pasa directo a devolución.'}</p>
+          <button class="main" type="submit" style="width:100%;margin-top:8px">Guardar</button></form>
+        <button style="width:100%;margin-top:8px" id="bdep">Dejar en depósito</button>` : ''}
+      <div id="avisofal"></div>
       <p id="perr" class="err small" style="margin-top:8px"></p>
-      ${mio ? bloqueCliente(p) : ''}
+      ${mio && !p.devolucion ? bloqueCliente(p) : ''}
       ${mio ? `<a class="btn" style="width:100%;margin-top:10px" target="_blank" rel="noopener" href="${esc(linkMapa(p))}">Cómo llegar</a>` : ''}
     </div>
     <p class="small mute" style="margin-top:12px">${historia(p)}</p>
+    ${esAdmin() && !p.entregado ? `<details class="card"><summary>Corregir dirección o teléfono</summary>
+      <form id="fcor"><label for="cdir">Dirección</label><input id="cdir" value="${esc(p.direccion)}" required autocomplete="off">
+        <label for="centre">Entre calles</label><input id="centre" value="${esc(p.entre || '')}" autocomplete="off">
+        <label for="cbar">Barrio</label><input id="cbar" value="${esc(p.barrio)}" required autocomplete="off">
+        <label for="ctel">WhatsApp del cliente</label><input id="ctel" value="${esc(p.tel || '')}" inputmode="tel" autocomplete="off">
+        ${p.devolucion && !p.devolucion.hecha ? '<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:10px"><input type="checkbox" id="creint" style="width:auto;min-height:0" checked>Sacarlo de devolución y volver a intentar la entrega</label>' : ''}
+        <button class="main" type="submit" style="width:100%;margin-top:10px">Guardar cambios</button><p id="cmsg2" class="small" style="margin-top:6px"></p></form></details>` : ''}
     <p class="small mute">Cada botón guarda la hora y dónde estás. <a href="#ruta">Mi ruta</a></p></div>`;
   enlazarCliente(app);
   const fallo = e => { $('perr').textContent = 'No se pudo guardar. Revisá la señal y probá de nuevo.' + (e && e.code === 'permission-denied' ? ' (Sin permiso)' : ''); };
@@ -461,6 +503,32 @@ async function vistaPaquete(app, id, directo) {
     await api.actualizar(id, { entregado: { t: Date.now(), chofer: me, email: usuario.email, pos: await ubicar() } });
     ofrecerDeshacer('Entregado ' + id, () => api.actualizar(id, { entregado: null }));
   });
+  const bf = $('bfal'); if (bf) bf.onclick = () => { const f = $('ffal'); f.hidden = !f.hidden; bf.setAttribute('aria-expanded', String(!f.hidden)); };
+  const ff = $('ffal'); if (ff) ff.onsubmit = async ev => {
+    ev.preventDefault();
+    const bt = ff.querySelector('button[type=submit]'); bt.disabled = true;
+    const sel = ff.querySelector('input[name=motivo]:checked'), motivo = sel ? sel.value : 'otro', nota = ($('fnota').value || '').trim();
+    const intento = { t: Date.now(), chofer: me, email: usuario.email, motivo, nota, pos: await ubicar() };
+    const n = (p.intentos || []).length + 1, devolver = motivo === 'rechazado' || n >= MAX_INTENTOS;
+    const previos = p.intentos || [];
+    try {
+      await api.agregarIntento(id, intento, devolver ? { devolucion: { t: intento.t, motivo, hecha: null } } : {});
+      ofrecerDeshacer(devolver ? 'Pasó a devolución' : 'Intento guardado', () => api.actualizar(id, { intentos: previos, devolucion: null }));
+      if (['ausente', 'no_atiende', 'direccion'].includes(motivo)) avisoFallo(p, motivo, devolver);
+    } catch (e) { bt.disabled = false; fallo(e); }
+  };
+  const bd = $('bdev'); if (bd) bd.onclick = accion(bd, async () => {
+    const dv = p.devolucion || {};
+    await api.actualizar(id, { devolucion: { ...dv, hecha: { t: Date.now(), chofer: me, email: usuario.email, pos: await ubicar() } } });
+    ofrecerDeshacer('Devuelto a ' + p.vendedor, () => api.actualizar(id, { devolucion: { ...dv, hecha: null } }));
+  });
+  const fc = $('fcor'); if (fc) fc.onsubmit = async ev => {
+    ev.preventDefault();
+    const d = { direccion: $('cdir').value.trim(), entre: $('centre').value.trim(), barrio: $('cbar').value.trim(), tel: $('ctel').value.trim() };
+    const ri = $('creint'); if (ri && ri.checked) d.devolucion = null;
+    try { await api.actualizar(id, d); $('cmsg2').className = 'small ok'; $('cmsg2').textContent = 'Guardado.'; }
+    catch (e) { $('cmsg2').className = 'small err'; $('cmsg2').textContent = 'No se pudo guardar: ' + (e.message || e); }
+  };
   const b4 = $('bdep'); if (b4) b4.onclick = accion(b4, async () => {
     const previos = p.pases || [];
     await api.agregarPase(id, { t: Date.now(), tipo: 'deposito', de: me, a: 'Depósito', email: usuario.email, pos: await ubicar() });
@@ -479,14 +547,23 @@ function filaPaquete(x, botones) {
     ${botones || ''}</div>`;
 }
 const contar = lista => {
-  const n = { sin: 0, cam: 0, ent: 0 };
-  lista.forEach(x => { if (x.entregado) { if (diaDe(x.entregado.t) === hoy()) n.ent++; } else if (x.retirado) n.cam++; else n.sin++; });
-  return `<div class="nums"><div><b>${n.sin}</b><span class="small mute">Sin retirar</span></div><div><b>${n.cam}</b><span class="small mute">En camino</span></div><div><b>${n.ent}</b><span class="small mute">Entregados hoy</span></div></div>`;
+  const n = { sin: 0, cam: 0, rei: 0, dev: 0, ent: 0 };
+  lista.forEach(x => {
+    const e = estado(x)[1];
+    if (x.entregado) { if (diaDe(x.entregado.t) === hoy()) n.ent++; }
+    else if (x.devolucion && x.devolucion.hecha) {}
+    else if (x.devolucion) n.dev++;
+    else if (e.startsWith('Reintentar')) n.rei++;
+    else if (x.retirado) n.cam++; else n.sin++;
+  });
+  const c = (v, t, cl) => `<div><b class="${v && cl ? cl : ''}">${v}</b><span class="small mute">${t}</span></div>`;
+  return `<div class="nums">${c(n.sin, 'Sin retirar')}${c(n.cam, 'En camino')}${c(n.rei, 'A reintentar', 'warn')}${c(n.dev, 'Para devolver', 'warn')}${c(n.ent, 'Entregados hoy')}</div>`;
 };
+const prioridad = x => { const e = estado(x)[1]; return e === 'Para devolver' ? 0 : e.startsWith('Reintentar') ? 1 : x.entregado || (x.devolucion && x.devolucion.hecha) ? 3 : 2; };
 
 function vistaPanel(app) {
   const filtro = (vistaPanel.f || '').toLowerCase();
-  const lista = Object.values(paq).sort((a, b) => (b.creado || 0) - (a.creado || 0));
+  const lista = Object.values(paq).sort((a, b) => (prioridad(a) - prioridad(b)) || ((b.creado || 0) - (a.creado || 0)));
   const vis = lista.filter(x => !filtro || [x.codigo, x.destinatario, x.direccion, x.barrio, x.vendedor].join(' ').toLowerCase().includes(filtro));
   const vends = [...new Set(lista.map(x => x.vendedor).filter(Boolean).concat(usuarios.filter(u => u.rol === 'vendedor').map(u => u.vendedor)))].sort();
   app.innerHTML = `<h1>Panel</h1>

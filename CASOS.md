@@ -30,10 +30,10 @@ Estado: ✅ ya funciona · 🟡 funciona en parte · ⬜ falta.
 | # | Caso | Estado | Cómo se resuelve |
 |---|------|--------|------------------|
 | 13 | Entrega normal | ✅ | Entregué, con hora y lugar. |
-| 14 | El cliente no está | ⬜ | Botón "No pude entregar" con motivo (ausente, dirección mal, no atiende, rechazado, otro) y nota. Suma un **intento**; vuelve a la ruta del día siguiente. |
-| 15 | Segundo intento fallido | ⬜ | Al segundo intento (configurable) pasa a **Para devolver**. |
-| 16 | Dirección incorrecta | ⬜ | Motivo "dirección mal"; el panel lo muestra para que Agus o el vendedor la corrijan. |
-| 17 | El cliente rechaza el paquete | ⬜ | Motivo "rechazado" → va directo a **Para devolver**. |
+| 14 | El cliente no está | ✅ | Botón "No pude entregar" con motivo (ausente, dirección mal, no atiende, rechazado, otro) y nota. Suma un **intento**; vuelve a la ruta del día siguiente. |
+| 15 | Segundo intento fallido | ✅ | Al segundo intento (configurable) pasa a **Para devolver**. |
+| 16 | Dirección incorrecta | ✅ | Motivo "dirección mal"; el panel lo muestra para que Agus o el vendedor la corrijan. |
+| 17 | El cliente rechaza el paquete | ✅ | Motivo "rechazado" → va directo a **Para devolver**. |
 | 18 | Lo recibe otra persona (portero, familiar) | ⬜ | Al tocar Entregué, campo opcional "¿Quién recibió?" (nombre y relación, sin DNI). |
 | 19 | Prueba de entrega con foto | ⬜ | Foto chica (unos 60 KB) guardada en la base. Firebase Storage pide el plan pago, por eso se guarda comprimida en el mismo registro. |
 | 20 | Entregó lejos de la dirección | ⬜ | Avisar en el panel si el lugar de "Entregué" queda a más de X cuadras de la dirección. |
@@ -44,7 +44,7 @@ Estado: ✅ ya funciona · 🟡 funciona en parte · ⬜ falta.
 
 | # | Caso | Estado | Cómo se resuelve |
 |---|------|--------|------------------|
-| 23 | Devolver al vendedor | ⬜ | Estados **Para devolver → Devuelto**, con escaneo al entregarlo al vendedor. |
+| 23 | Devolver al vendedor | ✅ | Estados **Para devolver → Devuelto**, con escaneo al entregarlo al vendedor. |
 | 24 | Paquete dañado o perdido | ⬜ | Botón "Reportar problema" con tipo, nota y foto; queda marcado en el panel hasta que se cierre. |
 
 ## 5. Seguimiento

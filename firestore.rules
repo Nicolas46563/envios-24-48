@@ -23,7 +23,7 @@ service cloud.firestore {
       allow read: if esAdmin() || esChofer() || esVendedorDe(resource.data.vendedor);
       allow create, delete: if esAdmin();
       allow update: if esAdmin() || (esChofer() && request.resource.data.diff(resource.data).affectedKeys()
-                         .hasOnly(['retirado', 'entregado', 'llegando', 'confirmacion', 'pases']));
+                         .hasOnly(['retirado', 'entregado', 'llegando', 'confirmacion', 'pases', 'intentos', 'devolucion']));
     }
   }
 }
