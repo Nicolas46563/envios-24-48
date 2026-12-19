@@ -270,50 +270,78 @@ let escaneando = null;
 export async function abrirEscaner({ titulo, alLeer, boton }) {
   const box = $('escaner');
   box.hidden = false;
-  box.innerHTML = `<video playsinline muted></video><div class="marco"></div><div class="flash"></div>
-    <div class="arriba">${esc(titulo)}</div>
-    <div class="abajo"><div class="msg" id="emsg" aria-live="polite">Apuntá al QR de la etiqueta.</div><button class="main big" id="ecerrar">${esc(boton || 'Cerrar')}</button></div>`;
-  const video = box.querySelector('video'), msg = $('emsg');
+  box.innerHTML = `<video playsinline muted autoplay></video><div class="marco"></div><div class="flash"></div>
+    <div class="arriba">${esc(titulo)}<div class="small" id="eest" style="opacity:.8">Abriendo la cámara…</div></div>
+    <div class="abajo"><div class="msg" id="emsg" aria-live="polite">Acercá el QR al recuadro hasta que lo llene.</div>
+      <form id="ecod" class="row" style="flex-wrap:nowrap"><input id="ecodi" placeholder="O escribí el código: ENV-XXXXX" autocomplete="off" autocapitalize="characters" aria-label="Código del paquete" style="background:#1e2023;color:#fff;border-color:#444"><button type="submit">OK</button></form>
+      <button class="main big" id="ecerrar">${esc(boton || 'Cerrar')}</button></div>`;
+  const video = box.querySelector('video'), msg = $('emsg'), est = $('eest');
   const decir = (t, ok) => { msg.textContent = t; msg.className = 'msg ' + (ok ? 'ok' : 'err'); };
-  let stream = null, vivo = true, ultimo = '', ultT = 0, timer = null;
+  let stream = null, vivo = true, ultimo = '', ultT = 0, timer = null, ocupado = false;
   const cerrar = () => { vivo = false; clearTimeout(timer); if (stream) stream.getTracks().forEach(t => t.stop()); box.hidden = true; box.innerHTML = ''; escaneando = null; };
   escaneando = { cerrar, decir };
   $('ecerrar').onclick = () => { cerrar(); render(); };
+  const procesar = async txt => {
+    if (ocupado || (txt === ultimo && Date.now() - ultT < 2500)) return;
+    ultimo = txt; ultT = Date.now();
+    const id = codigoDe(txt) || codigoDe('ENV-' + txt);
+    if (!id) return decir('Ese QR no es de una etiqueta de envío.', false);
+    ocupado = true;
+    const fl = box.querySelector('.flash'); if (fl) { fl.classList.add('on'); setTimeout(() => fl.classList.remove('on'), 120); }
+    pitido();
+    try { await alLeer(id, decir, cerrar); } finally { ocupado = false; }
+  };
+  $('ecod').onsubmit = ev => { ev.preventDefault(); const v = $('ecodi').value.trim(); if (!v) return; $('ecodi').value = ''; ultimo = ''; procesar(v); };
+  const jsqrListo = cargarJsQR().catch(() => null);
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
   } catch (e) {
-    decir(e && e.name === 'NotAllowedError' ? 'Chrome no tiene permiso para la cámara. Tocá el candado junto a la dirección, Permisos, Cámara: Permitir.' : 'No se pudo abrir la cámara. Probá escribiendo el código.', false);
+    est.textContent = '';
+    decir(e && e.name === 'NotAllowedError' ? 'Chrome no tiene permiso para la cámara. Tocá el candado junto a la dirección, Permisos, Cámara: Permitir.' : 'No se pudo abrir la cámara. Escribí el código abajo.', false);
     return;
   }
   if (!vivo) { stream.getTracks().forEach(t => t.stop()); return; }
+  const pista = stream.getVideoTracks()[0];
+  try { await pista.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
   video.srcObject = stream; await video.play().catch(() => {});
-  let det = null;
-  if ('BarcodeDetector' in window) { try { det = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch { det = null; } }
-  if (!det) { try { await cargarJsQR(); } catch { decir('No se pudo cargar el lector de QR. Revisá la conexión.', false); } }
+  let det = null, detFallos = 0;
+  if ('BarcodeDetector' in window) {
+    try { const f = window.BarcodeDetector.getSupportedFormats ? await window.BarcodeDetector.getSupportedFormats() : ['qr_code']; if (f.includes('qr_code')) det = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch { det = null; }
+  }
+  await jsqrListo;
+  const lectores = [det ? 'nativo' : null, window.jsQR ? 'jsQR' : null].filter(Boolean);
+  if (!lectores.length) { decir('No se pudo cargar el lector de QR. Revisá la conexión o escribí el código.', false); return; }
   const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
-  const flash = box.querySelector('.flash');
+  let vuelta = 0;
+  const conJsQR = (recorte, lado, inversion) => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    let sx = 0, sy = 0, sw = vw, sh = vh;
+    if (recorte) { const m = Math.min(vw, vh) * recorte; sx = (vw - m) / 2; sy = (vh - m) / 2; sw = sh = m; }
+    const k = Math.min(1.5, lado / Math.max(sw, sh));
+    cv.width = Math.round(sw * k); cv.height = Math.round(sh * k);
+    cx.drawImage(video, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+    const r = window.jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: inversion });
+    return r && r.data ? r.data : null;
+  };
   const ciclo = async () => {
     if (!vivo) return;
     let txt = null;
     try {
-      if (video.readyState >= 2) {
-        if (det) { const r = await det.detect(video); if (r.length) txt = r[0].rawValue; }
-        else if (window.jsQR) {
-          const k = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
-          cv.width = Math.round(video.videoWidth * k); cv.height = Math.round(video.videoHeight * k);
-          cx.drawImage(video, 0, 0, cv.width, cv.height);
-          const r = window.jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: 'dontInvert' });
-          if (r && r.data) txt = r.data;
+      if (video.readyState >= 2 && video.videoWidth) {
+        vuelta++;
+        if (det && detFallos < 5) {
+          try { const r = await det.detect(video); if (r.length) txt = r[0].rawValue; }
+          catch { detFallos++; }
         }
+        if (!txt && window.jsQR) {
+          const modo = vuelta % 3;
+          txt = modo === 0 ? conJsQR(0.7, 640, 'dontInvert') : modo === 1 ? conJsQR(0, 960, 'dontInvert') : conJsQR(0.45, 520, 'attemptBoth');
+        }
+        if (vuelta % 10 === 1) est.textContent = 'Buscando QR · lector ' + lectores.join(' + ') + ' · ' + video.videoWidth + '×' + video.videoHeight;
       }
     } catch {}
-    if (txt && (txt !== ultimo || Date.now() - ultT > 2500)) {
-      ultimo = txt; ultT = Date.now();
-      const id = codigoDe(txt);
-      if (!id) decir('Ese QR no es de una etiqueta de envío.', false);
-      else { flash.classList.add('on'); setTimeout(() => flash.classList.remove('on'), 120); pitido(); await alLeer(id, decir, cerrar); }
-    }
-    if (vivo) timer = setTimeout(ciclo, 160);
+    if (txt) await procesar(txt);
+    if (vivo) timer = setTimeout(ciclo, 120);
   };
   ciclo();
 }
