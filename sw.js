@@ -1,6 +1,6 @@
 // Guarda la web en el celular para que abra rápido y aunque la señal sea mala.
-const CACHE = 'envios-v4';
-const BASE = ['./', './index.html', './style.css', './main.js', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'envios-v5';
+const BASE = ['./', './index.html', './style.css', './main.js', './app.js', './geo.js', './importar.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(BASE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

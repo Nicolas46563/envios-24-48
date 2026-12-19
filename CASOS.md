@@ -14,13 +14,17 @@ Estado: ✅ ya funciona · 🟡 funciona en parte · ⬜ falta.
 | 5 | El vendedor cancela antes del retiro | ⬜ | Estado **Cancelado** (no se borra, queda en el historial y no se cobra). |
 | 6 | Un envío con varios bultos | ⬜ | Una etiqueta por bulto (1/3, 2/3, 3/3) y aviso si se retiraron o entregaron menos bultos que los cargados. |
 | 7 | Escanear un paquete de otro vendedor por error | 🟡 | Se puede quitar de la lista antes de "Retiré todos"; falta mostrar el vendedor en la lista. |
+| 7b | Que no quede ningún paquete en el local | ✅ | Con paquetes asignados, el retiro muestra "Escaneados 62 de 95" y cuáles faltan, y avisa antes de confirmar. |
 
 ## 2. Asignación y ruta
 
 | # | Caso | Estado | Cómo se resuelve |
 |---|------|--------|------------------|
-| 8 | Repartir los paquetes del día entre choferes | ⬜ | Campo **asignado a**; el panel asigna por zona o barrio y cada chofer ve primero los suyos. |
-| 9 | Ordenar la ruta | ⬜ | Ordenar por barrio y botón "Abrir ruta en Google Maps" con varias paradas (gratis, sin API). |
+| 8 | Repartir los paquetes del día entre choferes | ✅ | Panel > Repartir entre choferes: propone grupos parejos por zona del mapa y cada chofer ve los suyos en Mi ruta. |
+| 9 | Ordenar la ruta | ✅ | Mi ruta > Ordenar recorrido: el camino más corto desde donde está el chofer, paradas con número fijo, la próxima arriba y "Navegar las próximas 4" en Google Maps (el celular acepta 3 paradas intermedias). |
+| 9b | Paquete que falló hoy o cliente que pidió mañana | ✅ | Sale del recorrido del día y queda en "Para otro día", con botón "Reintentar hoy". |
+| 9c | Reordenar a mitad del día (llegó un paquete nuevo) | ✅ | Avisa que hay paquetes fuera del orden y "Reordenar desde acá" arma de nuevo lo pendiente. |
+| 9d | Dirección que no se pudo ubicar en el mapa | ✅ | Se entrega igual: va al final del recorrido y Google Maps la busca por la dirección escrita. El admin la corrige y se vuelve a ubicar. |
 | 10 | Pasar un paquete a otro chofer | ✅ | El nuevo escanea y toca "Lo tomo yo". |
 | 11 | Dejarlo en el depósito | ✅ | "Dejar en depósito"; el panel muestra "Lo tiene: Depósito". |
 | 12 | CABA 24 h y GBA 48 h | 🟡 | Ya está la zona; falta la **fecha prometida** y marcar en rojo los atrasados. |
@@ -51,9 +55,24 @@ Estado: ✅ ya funciona · 🟡 funciona en parte · ⬜ falta.
 
 | # | Caso | Estado | Cómo se resuelve |
 |---|------|--------|------------------|
-| 25 | El cliente pregunta por su envío | 🟡 | Hoy por el WhatsApp del chofer; falta un **link de seguimiento** público en el mensaje (sin datos personales: estado, horas y barrio). |
+| 25 | El cliente pregunta por su envío | ✅ | Link de seguimiento en el WhatsApp del chofer y en la planilla para el vendedor: estado, cuántas entregas faltan, horario estimado y mapa cuando es de las próximas 3. Sin cuenta. |
+| 25b | El cliente quiere avisar algo al chofer | ✅ | Mensajes en la página de seguimiento (botones rápidos: "Lo recibo hoy", "Mejor mañana", "Llamame al llegar"…); el chofer los ve en Mi ruta y puede responder. "Hoy" y "Mañana" se anotan solos. |
+| 25c | Privacidad del cliente y del chofer | ✅ | El link es secreto y no se puede listar. La ubicación del chofer solo llega a sus próximas 3 paradas, y al entregar la página deja de mostrar el mapa y la casa. Tope de 30 mensajes por envío. |
 | 26 | Aviso "estoy llegando" | ✅ | Botón de WhatsApp desde el paquete. |
-| 27 | El vendedor ve sus envíos | ✅ | Vista de vendedor por Gmail. |
+| 27 | El vendedor ve sus envíos | ✅ | Vista de vendedor por Gmail, con su link de seguimiento para cada uno. |
+
+## 5b. Carga de pedidos del vendedor
+
+| # | Caso | Estado | Cómo se resuelve |
+|---|------|--------|------------------|
+| 36 | Cargar un pedido suelto | ✅ | Cargar > Un pedido: crea, ubica en el mapa y abre la etiqueta. |
+| 37 | Cargar de 1 a 500 pedidos de la tienda | ✅ | Cargar > subir el CSV de Tiendanube, Shopify o WooCommerce, o pegar filas de Excel o Google Sheets. Reconoce las columnas, junta las filas de un mismo pedido, muestra errores y avisos antes de crear, y ubica todo con una sola consulta al servicio oficial de direcciones. |
+| 38 | Subir dos veces la misma planilla | ✅ | Cada pedido queda anotado para siempre: no se duplica aunque pase tiempo. Sin número de pedido, avisa si hay uno igual (mismo nombre y dirección). |
+| 39 | Teléfonos con 15, 011 o +54 9 | ✅ | Se normalizan para WhatsApp; avisa si Excel los convirtió en 5,49E+12. |
+| 40 | Imprimir muchas etiquetas | ✅ | Imprimir la carga entera, en impresora de etiquetas 10×15 o en A4 de a 4 por hoja. |
+| 41 | Avisar a los clientes | ✅ | "Bajar links de seguimiento": planilla con el link de cada pedido para mandarlo por mail o WhatsApp. |
+| 42 | Integración automática con la tienda | ⬜ | Necesita un servidor que reciba los pedidos (Cloud Functions de Firebase pide el plan Blaze, gratis hasta un límite pero con tarjeta). Mientras tanto, la planilla. |
+| 43 | Filtrar pedidos cancelados, sin pagar o con otro envío | ⬜ | Cuando la planilla trae esas columnas, elegir cuáles cargar. |
 
 ## 6. Tablero (dashboard) para Agus
 
@@ -92,10 +111,25 @@ Colección nueva `seguimiento/{código secreto}`: copia mínima para el link pú
 
 Las reglas de Firestore se amplían para que el chofer pueda escribir `intentos`, `recibio`, `foto`, `devolucion` e `incidente`, y nada más.
 
-## Orden sugerido
+## Qué sigue
+
+1. Tablero del día con atrasados y liquidación en CSV (28, 29 y 31).
+2. Quién recibió y foto de entrega (18 y 19).
+3. Filtro de pedidos cancelados o con otro envío al cargar (43).
+4. Integración automática con la tienda (42), si el volumen lo justifica.
+
+## Orden sugerido (original)
 
 1. Entregas fallidas, intentos y devoluciones (casos 14 a 17 y 23): son los que más pasan en la calle.
 2. Tablero del día con atrasados y fallidos, y liquidación en CSV (28, 29 y 31).
 3. Asignación por chofer y ruta en Google Maps (8 y 9).
 4. Link público de seguimiento (25).
 5. Quién recibió y foto de entrega (18 y 19).
+
+## Datos nuevos (diciembre)
+
+- En cada **paquete**: `seg` (token del link de seguimiento), `lat`, `lng` y `geo` (de dónde salió la ubicación: servicio oficial, mapa libre o aproximada), `pedido`, `notas`, `carga` (tanda de importación) y `asignado`.
+- `seguimiento/{token}`: lo que ve el cliente (primer nombre, barrio, vendedor, hitos, nombre del chofer y, solo para las próximas 3 paradas, la ubicación del chofer). Subcolección `mensajes` con números fijos (c0–c29 del cliente, r0–r99 del chofer).
+- `recorridos/{id}`: orden del día de cada chofer, guardado como resúmenes de los tokens para que un cliente no vea los de otros.
+- `pedidos/{vendedor__pedido}`: un documento por pedido cargado, para no duplicar.
+- Las reglas están probadas con el emulador oficial de Firestore (47 casos: quién puede leer, escribir y qué no).

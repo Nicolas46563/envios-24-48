@@ -1,10 +1,12 @@
 // Envíos 24/48 h: panel, ruta del chofer con escáner en vivo, vista de vendedor y etiquetas.
 // Toda la lectura y escritura de datos pasa por `api` (ver main.js).
 import { NEGOCIO, CONTACTO_ACCESO, DIAS_VISIBLES } from './config.js';
+import { geocodificar, ordenarRecorrido, repartir, tramosGoogle, largo, km, esCaba, esExacta, destinoMaps } from './geo.js?v=5';
+import { leerCSV, mapearColumnas, armarEnvios, agruparAvisos, normTel, buscarEncabezado, csvErrores, huella, CAMPOS, ETIQUETAS, OBLIGATORIOS, plantillaCSV, decodificar, MAX_IMPORT } from './importar.js?v=5';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hora = t => t ? new Date(t).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : '';
+const hora = t => t ? new Date(t).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
 const fecha = t => t ? new Date(t).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }) : '';
 const diaDe = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 const hoy = () => diaDe(Date.now());
@@ -24,15 +26,8 @@ export function codigoDe(txt) {
   if (!c.includes('-')) c = 'ENV-' + c.slice(3);
   return c;
 }
-export function telWa(t) {
-  let n = String(t || '').replace(/\D/g, '');
-  if (!n) return '';
-  if (n.startsWith('00')) n = n.slice(2);
-  if (n.startsWith('0')) n = n.slice(1);
-  if (n.startsWith('54')) { if (!n.startsWith('549')) n = '549' + n.slice(2); return n; }
-  if (n.length === 10) return '549' + n;
-  return n;
-}
+// Número para wa.me: 549 + código de área + número, sin 0 ni 15. Vacío si no parece argentino.
+export const telWa = t => normTel(t).wa;
 export const MAX_INTENTOS = 2;
 export const MOTIVOS = { ausente: 'No estaba', no_atiende: 'No atendió', direccion: 'Dirección mal', rechazado: 'Lo rechazó', otro: 'Otro motivo' };
 const ultimoIntento = p => { const l = p.intentos || []; return l.length ? l[l.length - 1] : null; };
@@ -52,7 +47,7 @@ export function tenedor(p) {
   if (ps.length) { const u = ps[ps.length - 1]; return u.tipo === 'deposito' ? 'Depósito' : u.a; }
   return p.retirado.chofer;
 }
-const mapa = (paso, txt) => paso && paso.pos ? ` <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${paso.pos.lat},${paso.pos.lng}">${txt}</a>` : '';
+const mapa = (paso, txt) => { const la = Number(paso && paso.pos && paso.pos.lat), lo = Number(paso && paso.pos && paso.pos.lng); return isFinite(la) && isFinite(lo) && paso.pos ? ` <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${la},${lo}">${txt}</a>` : ''; };
 export function historia(x) {
   if (!x.retirado) return 'Sin retirar';
   let h = 'Retiró ' + esc(x.retirado.chofer) + ' ' + esc(hora(x.retirado.t)) + mapa(x.retirado, 'dónde');
@@ -110,6 +105,56 @@ function pitido() {
   } catch {}
 }
 
+// ---------- seguimiento del cliente ----------
+// Cada envío tiene una página pública /#s/TOKEN. El token es largo y al azar: quien no lo tiene no puede ver nada.
+export function nuevoToken() {
+  const a = new Uint8Array(15); crypto.getRandomValues(a);
+  return Array.from(a, b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+}
+// En el recorrido del chofer solo va un resumen del token, así un cliente no puede abrir el seguimiento de otro.
+export async function hashTok(t) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('envios:' + t));
+  return Array.from(new Uint8Array(d).slice(0, 6), b => b.toString(16).padStart(2, '0')).join('');
+}
+export const linkSeg = p => p && p.seg ? BASE() + '#s/' + p.seg : '';
+const primerNombre = s => String(s || '').trim().split(/\s+/)[0] || '';
+export function segInicial(p) {
+  return { codigo: p.codigo, vendedor: p.vendedor, nombre: primerNombre(p.destinatario), barrio: p.barrio, creado: p.creado,
+    destino: p.lat != null ? { lat: +(+p.lat).toFixed(4), lng: +(+p.lng).toFixed(4) } : null, hitos: {}, chofer: '', rec: '' };
+}
+const limpio = o => o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => [k, limpio(v)])) : o;
+function seg(p, d) { if (p && p.seg) api.actualizarSeg(p.seg, limpio(d)).catch(() => {}); }
+async function marcarRecorrido(p, deshacer) {
+  const o = leerOrden();
+  if (!p || !p.seg || !o.rid || !o.ids.includes(p.id)) return;
+  try { const h = await hashTok(p.seg); await (deshacer ? api.desmarcarHecho(o.rid, h) : api.marcarHecho(o.rid, h)); } catch {}
+}
+// Al terminar el envío, su página deja de mostrar la ubicación de la casa y la del chofer.
+const finSeg = p => ({ vivo: null, destino: null });
+const destinoDe = p => p.lat != null ? { lat: +(+p.lat).toFixed(4), lng: +(+p.lng).toFixed(4) } : null;
+const claveOrden = () => 'orden:' + (usuario ? usuario.email : '');
+function leerOrden() { try { const v = JSON.parse(localStorage.getItem(claveOrden()) || 'null'); if (v && v.dia === hoy() && Array.isArray(v.ids)) return v; } catch {} return { dia: hoy(), ids: [], rid: '' }; }
+function guardarOrden(v) { try { localStorage.setItem(claveOrden(), JSON.stringify(v)); } catch {} }
+const tsMs = t => t && typeof t.toMillis === 'function' ? t.toMillis() : (t && t.seconds ? t.seconds * 1000 : +t || 0);
+
+// Arma el paquete y su seguimiento a partir de los datos de un pedido.
+async function armarPaquete(e, extra) {
+  let id = null;
+  for (let i = 0; i < 6 && !id; i++) {
+    const c = 'ENV-' + Array.from({ length: 6 }, () => LETRAS[Math.floor(Math.random() * LETRAS.length)]).join('');
+    if (!todos()[c] && !armarPaquete.usados.has(c) && !(esAdmin() && await api.getPaquete(c).catch(() => null))) id = c;
+  }
+  if (!id) throw new Error('No se pudo generar un código');
+  armarPaquete.usados.add(id);
+  const t = Date.now();
+  const p = { id, codigo: id, destinatario: e.destinatario, direccion: e.direccion, entre: e.entre || '', barrio: e.barrio, tel: e.tel || '', vendedor: e.vendedor,
+    bultos: e.bultos || 1, zona: e.zona || '', notas: e.notas || '', pedido: e.pedido || '', creado: t, dia: diaDe(t), retirado: null, entregado: null, llegando: null,
+    confirmacion: null, pases: [], seg: nuevoToken(), lat: null, lng: null, geo: null, carga: '', ...(extra || {}) };
+  if (e.lat != null) { p.lat = e.lat; p.lng = e.lng; p.geo = e.geo || null; }
+  return { paquete: p, seguimiento: segInicial(p) };
+}
+armarPaquete.usados = new Set();
+
 // ---------- estado de rol y lote ----------
 const rol = () => perfil && perfil.rol;
 const esAdmin = () => rol() === 'admin';
@@ -132,7 +177,9 @@ function ruta() {
   if (h.startsWith('p/')) { const [id, f] = h.slice(2).split('/'); return { v: 'paquete', id: id.toUpperCase(), directo: f === 'a' }; }
   if (h.startsWith('etiqueta/')) return { v: 'etiqueta', id: h.slice(9).toUpperCase() };
   if (h.startsWith('vend/')) return { v: 'vendedor', nombre: h.slice(5) };
-  if (['panel', 'ruta', 'usuarios', 'imprimir'].includes(h)) return { v: h };
+  if (h.startsWith('s/')) return { v: 'seguir', tok: h.slice(2).split(/[/?]/)[0] };
+  if (h.startsWith('imprimir/')) return { v: 'imprimir', carga: h.slice(9) };
+  if (['panel', 'ruta', 'usuarios', 'imprimir', 'cargar', 'rutas'].includes(h)) return { v: h };
   return { v: 'inicio' };
 }
 const ir = h => { if (location.hash === '#' + h) render(); else location.hash = h; };
@@ -140,7 +187,7 @@ const ir = h => { if (location.hash === '#' + h) render(); else location.hash = 
 // ---------- arranque ----------
 export function iniciar(laApi) {
   api = laApi;
-  addEventListener('hashchange', () => { borrarPend = null; render(); });
+  addEventListener('hashchange', () => { borrarPend = null; if (ruta().v !== 'cargar' && vistaCargar.st && vistaCargar.st.paso !== 'trabajando') vistaCargar.st = null; render(); });
   addEventListener('storage', e => { if (e.key === claveLote() && ruta().v === 'ruta') render(); });
   api.onUser(async u => {
     desuscribir.forEach(f => { try { f(); } catch {} }); desuscribir = [];
@@ -161,15 +208,21 @@ function suscribir() {
   if (esAdmin()) desuscribir.push(api.escucharUsuarios(l => { usuarios = l; if (ruta().v === 'usuarios') pintar(); }, () => {}));
 }
 function enFoco() { const a = document.activeElement; return a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && $('app').contains(a); }
-function pintar() { if (enFoco()) return; render(); }
+let pintarT = null;
+function pintar() {
+  if (pintarT) return;
+  pintarT = setTimeout(() => { pintarT = null; if (enFoco()) return; render(); }, globalThis.__pintarMs ?? 120);
+}
 
 // ---------- barra ----------
 function barra() {
   const b = $('barra');
   if (!usuario || !perfil) { b.hidden = true; return; }
   const v = ruta().v, l = [];
-  if (esAdmin()) l.push(['panel', 'Panel'], ['ruta', 'Mi ruta'], ['imprimir', 'Imprimir'], ['usuarios', 'Usuarios']);
+  if (v === 'seguir') { b.hidden = true; return; }
+  if (esAdmin()) l.push(['panel', 'Panel'], ['cargar', 'Cargar'], ['rutas', 'Rutas'], ['ruta', 'Mi ruta'], ['imprimir', 'Imprimir'], ['usuarios', 'Usuarios']);
   else if (rol() === 'chofer') l.push(['ruta', 'Mi ruta']);
+  else if (rol() === 'vendedor') l.push(['inicio', 'Mis envíos'], ['cargar', 'Cargar'], ['imprimir', 'Imprimir']);
   b.hidden = false;
   b.innerHTML = `<b>${esc(NEGOCIO)}</b>${l.map(([h, t]) => `<a href="#${h}" class="${v === h ? 'on' : ''}">${t}</a>`).join('')}<button id="salir" type="button">Salir</button>`;
   $('salir').onclick = () => api.logout();
@@ -179,14 +232,19 @@ function barra() {
 export function render() {
   const app = $('app');
   barra();
+  const r0 = ruta();
+  if (r0.v === 'seguir') return vistaSeguir(app, r0.tok);
+  if (vistaSeguir.off) { vistaSeguir.off(); vistaSeguir.off = null; }
   if (!usuario) return login(app);
   if (!perfil) return sinPerfil(app);
   if (!cargado) { app.innerHTML = `<p class="mute">Cargando paquetes…</p>${error ? `<p class="err">${esc(error)}</p>` : ''}`; return; }
   const r = ruta();
   if (r.v === 'paquete') return vistaPaquete(app, r.id, r.directo);
   if (r.v === 'vendedor') return esAdmin() || (rol() === 'vendedor' && r.nombre === perfil.vendedor) ? vistaVendedor(app, r.nombre) : ir('inicio');
-  if (r.v === 'etiqueta' && esAdmin()) return vistaEtiqueta(app, r.id);
-  if (r.v === 'imprimir' && esAdmin()) return vistaImprimir(app);
+  if (r.v === 'etiqueta' && (esAdmin() || (rol() === 'vendedor' && (todos()[r.id] || {}).vendedor === perfil.vendedor))) return vistaEtiqueta(app, r.id);
+  if (r.v === 'imprimir' && (esAdmin() || rol() === 'vendedor')) return vistaImprimir(app, r.carga);
+  if (r.v === 'cargar' && (esAdmin() || rol() === 'vendedor')) return vistaCargar(app);
+  if (r.v === 'rutas' && esAdmin()) return vistaRutas(app);
   if (r.v === 'usuarios' && esAdmin()) return vistaUsuarios(app);
   if (r.v === 'panel' && esAdmin()) return vistaPanel(app);
   if (r.v === 'ruta' && maneja()) return vistaRuta(app);
@@ -242,17 +300,23 @@ function ofrecerDeshacer(texto, fn) {
 // ---------- acciones del chofer ----------
 async function retirar(p, pos) {
   const t = Date.now(), quien = { t, chofer: yo(), email: usuario.email, pos };
-  if (!p.retirado) { await api.actualizar(p.id, { retirado: quien, confirmacion: { enviada: null, respuesta: null } }); return () => api.actualizar(p.id, { retirado: null, confirmacion: null }); }
+  if (!p.retirado) {
+    await api.actualizar(p.id, { retirado: quien, confirmacion: { enviada: null, respuesta: null } });
+    seg(p, { hitos: { retirado: t }, chofer: primerNombre(yo()) });
+    return () => { seg(p, { hitos: { retirado: null } }); return api.actualizar(p.id, { retirado: null, confirmacion: null }); };
+  }
   const previos = p.pases || [];
   await api.agregarPase(p.id, { ...quien, tipo: 'pase', de: tenedor(p), a: yo() });
+  seg(p, { chofer: primerNombre(yo()), rec: '', vivo: null, hitos: { deposito: null } });
   return () => api.actualizar(p.id, { pases: previos });
 }
 function bloqueCliente(p) {
   if (!p.retirado || p.entregado) return '';
   const cf = p.confirmacion || {}, n = telWa(p.tel), nombre = String(p.destinatario || '').split(' ')[0];
   const wa = txt => 'https://wa.me/' + n + '?text=' + encodeURIComponent(txt);
-  const preg = `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Retiré tu envío ${p.codigo} de ${p.vendedor}. ¿Lo podés recibir hoy en ${p.direccion}? Respondé HOY o MAÑANA.`;
-  const lleg = `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Estoy a pocas cuadras con tu envío ${p.codigo}, llego en unos minutos.`;
+  const ls = linkSeg(p);
+  const preg = `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Retiré tu envío ${p.codigo} de ${p.vendedor}. ¿Lo podés recibir hoy en ${p.direccion}? Respondé HOY o MAÑANA` + (ls ? `, o tocalo en este link, donde también lo seguís y me podés escribir: ${ls}` : '.');
+  const lleg = `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Estoy a pocas cuadras con tu envío ${p.codigo}, llego en unos minutos.` + (ls ? ` Mapa: ${ls}` : '');
   return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
     <a style="width:100%" class="btn ${cf.enviada ? '' : 'main'}" target="_blank" rel="noopener" href="${esc(wa(preg))}" data-wa="preg" data-id="${esc(p.id)}">${cf.enviada ? 'Preguntado ' + esc(hora(cf.enviada)) + ' · abrir de nuevo' : 'Preguntar si recibe hoy'}</a>
     <p class="small mute" style="margin:8px 0 4px">El cliente respondió:</p>
@@ -267,12 +331,13 @@ function enlazarCliente(app) {
     if (a.dataset.wa === 'preg') { api.actualizar(x.id, { confirmacion: { enviada: Date.now(), respuesta: (x.confirmacion && x.confirmacion.respuesta) || null } }).catch(() => {}); return; }
     const t0 = Date.now();
     api.actualizar(x.id, { llegando: { t: t0, chofer: yo() } }).catch(() => {});
-    ubicar().then(pos => { if (pos) api.actualizar(x.id, { llegando: { t: t0, chofer: yo(), pos } }).catch(() => {}); });
+    seg(x, { hitos: { llegando: t0 } });
+    ubicar().then(pos => { if (pos) { api.actualizar(x.id, { llegando: { t: t0, chofer: yo(), pos } }).catch(() => {}); compartirPos(pos, true); } });
   }));
   app.querySelectorAll('[data-r]').forEach(b => b.onclick = async () => {
     const x = todos()[b.dataset.id]; if (!x) return;
     b.disabled = true; const cf = x.confirmacion || {};
-    try { await api.actualizar(x.id, { confirmacion: { enviada: cf.enviada || null, respuesta: b.dataset.r, t: Date.now() } }); } catch { b.disabled = false; }
+    try { await api.actualizar(x.id, { confirmacion: { enviada: cf.enviada || null, respuesta: b.dataset.r, t: Date.now() } }); seg(x, { hitos: { respuesta: b.dataset.r } }); } catch { b.disabled = false; }
   });
 }
 function avisoFallo(p, motivo, devolver) {
@@ -283,7 +348,7 @@ function avisoFallo(p, motivo, devolver) {
     : `Hola ${nombre}, soy ${yo()} de ${NEGOCIO}. Pasé con tu envío ${p.codigo} por ${p.direccion} y no pude entregarlo. ${devolver ? '¿Me escribís para coordinar? Si no, vuelve a ' + p.vendedor + '.' : 'Vuelvo a intentar el próximo día hábil. ¿Me confirmás un horario o si alguien lo puede recibir?'}`;
   el.innerHTML = `<a class="btn main" style="width:100%;margin-top:10px" target="_blank" rel="noopener" href="${esc('https://wa.me/' + n + '?text=' + encodeURIComponent(txt))}">Avisar al cliente por WhatsApp</a>`;
 }
-const linkMapa = p => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.direccion + ', ' + p.barrio + ', Buenos Aires')}`;
+const linkMapa = p => `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(destinoMaps(p))}`;
 
 // ---------- escáner en vivo ----------
 let escaneando = null;
@@ -366,42 +431,208 @@ export async function abrirEscaner({ titulo, alLeer, boton }) {
   ciclo();
 }
 
+// ---------- recorrido del chofer ----------
+// Hoy no van: los que fallaron hoy (salvo que el chofer elija reintentar) y los que el cliente pidió para mañana.
+const claveReint = () => 'reintentar:' + (usuario ? usuario.email : '') + ':' + hoy();
+function reintentarHoy() { try { return new Set(JSON.parse(localStorage.getItem(claveReint()) || '[]')); } catch { return new Set(); } }
+function otroDia(p) {
+  if (reintentarHoy().has(p.id)) return '';
+  const ui = ultimoIntento(p);
+  if (ui && diaDe(ui.t) === hoy() && (!p.llegando || p.llegando.t <= ui.t)) return 'Falló hoy: ' + (MOTIVOS[ui.motivo] || '').toLowerCase();
+  const cf = p.confirmacion;
+  if (cf && cf.respuesta === 'manana' && cf.t && diaDe(cf.t) === hoy()) return 'Pidió mañana';
+  return '';
+}
+function ordenarMios(mios) {
+  const o = leerOrden(), pos = id => { const i = o.ids.indexOf(id); return i < 0 ? 1e6 : i; };
+  return mios.slice().sort((a, b) => (pos(a.id) - pos(b.id)) || (a.retirado.t - b.retirado.t));
+}
+function pendientesHoy() {
+  const me = yo();
+  return ordenarMios(Object.values(todos()).filter(p => tenedor(p) === me && !p.devolucion && !otroDia(p)));
+}
+function bloqueRecorrido(hoyL, o) {
+  if (!hoyL.length) return '';
+  const enOrden = hoyL.filter(p => o.ids.includes(p.id)), nuevos = hoyL.length - enOrden.length;
+  const sinUbic = hoyL.filter(p => p.lat == null).length, aprox = hoyL.filter(p => p.lat != null && !esExacta(p)).length;
+  const prox = enOrden.slice(0, 4), tramo = prox.length ? tramosGoogle(prox)[0] : null;
+  const resto = enOrden.slice(4), tramos = tramosGoogle(resto).map((t, i) => ({ ...t, desde: o.ids.indexOf(resto[i * 4].id) + 1, hasta: o.ids.indexOf(resto[Math.min(resto.length - 1, i * 4 + 3)].id) + 1 }));
+  return `<div class="card"><h2>Recorrido</h2>
+    ${enOrden.length ? `<p class="small mute">Ordenado ${esc(hora(o.t))} · quedan ${enOrden.length} · unos ${Math.round(largo(null, enOrden.filter(p => p.lat != null)))} km${sinUbic ? ' · ' + sinUbic + ' sin ubicar, al final' : ''}${aprox ? ' · ' + aprox + ' con ubicación aproximada' : ''}</p>
+      ${nuevos ? `<p class="note small">Tenés ${nuevos} paquete${nuevos > 1 ? 's' : ''} nuevo${nuevos > 1 ? 's' : ''} fuera del orden: reordená para sumarlo${nuevos > 1 ? 's' : ''}.</p>` : ''}
+      ${tramo ? `<a class="btn main big" target="_blank" rel="noopener" href="${esc(tramo.url)}" id="bnav">Navegar las próximas ${prox.length} paradas</a>` : ''}`
+    : `<p class="small mute">Ordená las entregas para hacer el camino más corto. Parte desde donde estás ahora.</p>`}
+    <button class="${enOrden.length && !nuevos ? '' : 'main'} big" id="bord" style="margin-top:8px">${enOrden.length ? 'Reordenar desde acá' : 'Ordenar recorrido'}</button>
+    ${tramos.length ? `<details style="margin-top:10px"><summary class="small">Las demás paradas en Google Maps</summary><div class="row" style="margin-top:6px">${tramos.map(t => `<a class="btn" target="_blank" rel="noopener" href="${esc(t.url)}">${t.desde}–${t.hasta}</a>`).join('')}</div></details>` : ''}
+    ${enOrden.length ? '<p class="small mute" style="margin-top:10px">Con esta web abierta, los clientes de tus próximas 3 paradas ven en un mapa dónde estás. Si apagás la pantalla, se corta.</p>' : ''}
+  </div>`;
+}
+function enlazarRecorrido(app, hoyL) {
+  const b = $('bord'); if (!b) return;
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Ordenando…';
+    const pos = await ubicarRapido();
+    const con = hoyL.filter(p => p.lat != null), sin = hoyL.filter(p => p.lat == null);
+    const inicio = pos ? { lat: pos.lat, lng: pos.lng } : null;
+    const orden = ordenarRecorrido(con, inicio);
+    const ids = orden.map(p => p.id).concat(sin.map(p => p.id));
+    const prev = leerOrden(), rid = prev.rid || nuevoToken(), t = Date.now();
+    guardarOrden({ dia: hoy(), ids, rid, t });
+    try {
+      const hs = (await Promise.all(ids.map(id => todos()[id] && todos()[id].seg ? hashTok(todos()[id].seg) : null))).filter(Boolean);
+      await api.guardarRecorrido(rid, { email: usuario.email, chofer: primerNombre(yo()), orden: hs, hechos: [], t });
+      ids.forEach(id => { const p = todos()[id]; if (p && p.seg) seg(p, { rec: rid }); });
+      if (pos) compartirPos(pos, true);
+    } catch {}
+    msgRuta = pos ? 'Recorrido ordenado desde tu ubicación.' : 'Recorrido ordenado. No se pudo leer tu ubicación: arranca por la primera parada.'; msgOk = !!pos;
+    render();
+  };
+}
+// Ubicación: la última que dio el GPS si tiene menos de 2 minutos, para no hacer esperar cada botón.
+let ultPos = null, ultFix = null, vigia = null, vivoEn = new Set();
+function ubicarRapido() {
+  if (ultFix && Date.now() - ultFix.t < 120000) return Promise.resolve({ lat: ultFix.lat, lng: ultFix.lng, prec: ultFix.prec });
+  return ubicar().then(p => { if (p) ultFix = { ...p, t: Date.now() }; return p; });
+}
+// La posición del chofer se escribe solo en el seguimiento de sus próximas 3 paradas: nadie más la ve.
+function compartirPos(pos, forzar) {
+  if (!pos || !maneja()) return;
+  const ahora = Date.now();
+  if (!forzar && ultPos && ahora - ultPos.t < 60000 && km(ultPos, pos) < 0.2) return;
+  ultPos = { lat: pos.lat, lng: pos.lng, t: ahora };
+  const o = leerOrden(); if (!o.rid) return;
+  const top = pendientesHoy().filter(p => p.seg && o.ids.includes(p.id)).slice(0, 3), nuevos = new Set(top.map(p => p.seg));
+  top.forEach(p => seg(p, { vivo: { lat: +pos.lat.toFixed(4), lng: +pos.lng.toFixed(4), t: ahora } }));
+  vivoEn.forEach(t => { if (!nuevos.has(t)) api.actualizarSeg(t, { vivo: null }).catch(() => {}); });
+  vivoEn = nuevos;
+}
+function vigilarPos(on) {
+  if (!navigator.geolocation) return;
+  if (on && vigia == null) {
+    try { vigia = navigator.geolocation.watchPosition(g => { ultFix = { lat: +g.coords.latitude.toFixed(5), lng: +g.coords.longitude.toFixed(5), prec: Math.round(g.coords.accuracy || 0), t: Date.now() }; compartirPos(ultFix); }, () => {}, { enableHighAccuracy: true, maximumAge: 30000 }); } catch {}
+  } else if (!on && vigia != null) {
+    try { navigator.geolocation.clearWatch(vigia); } catch {} vigia = null;
+    vivoEn.forEach(t => api.actualizarSeg(t, { vivo: null }).catch(() => {})); vivoEn = new Set();
+  }
+}
+// Mensajes de los clientes: el chofer escucha los de los paquetes que tiene.
+const chats = {};
+const RAPIDAS = { hoy: 'Lo recibo hoy', manana: 'Mejor mañana' };
+function escucharChats(lista) {
+  const porTok = {}; lista.filter(p => p.seg).forEach(p => { porTok[p.seg] = p.id; });
+  Object.keys(chats).forEach(t => { if (!porTok[t]) { try { chats[t].off(); } catch {} delete chats[t]; } });
+  Object.keys(porTok).forEach(t => {
+    if (chats[t]) return;
+    const c = chats[t] = { lista: [], primera: true, nl: 0, off: () => {} };
+    c.off = api.escucharMensajes(t, l => {
+      if (!chats[t]) return;
+      const nuevo = !c.primera && l.length > c.lista.length && l[l.length - 1].de === 'cliente';
+      c.lista = l; c.primera = false;
+      const p = todos()[porTok[t]];
+      // "Lo recibo hoy" / "Mejor mañana" tocados en la página del cliente se anotan solos.
+      const ult = l.filter(m => m.de === 'cliente').pop();
+      if (p && ult && maneja() && tenedor(p) === yo()) {
+        const r = ult.txt === RAPIDAS.hoy ? 'hoy' : ult.txt === RAPIDAS.manana ? 'manana' : '';
+        const cf = p.confirmacion || {};
+        if (r && cf.respuesta !== r && tsMs(ult.t) > (cf.t || 0)) {
+          api.actualizar(p.id, { confirmacion: { enviada: cf.enviada || null, respuesta: r, t: tsMs(ult.t) } }).catch(() => {});
+          seg(p, { hitos: { respuesta: r } });
+        }
+      }
+      if (nuevo) pitido();
+      const nl = p ? sinLeer(p) : 0, abierto = ruta().v === 'paquete' && ruta().id === porTok[t];
+      if (nl !== c.nl || abierto) { c.nl = nl; pintar(); }
+    }, () => {});
+  });
+}
+const visto = tok => { try { return +localStorage.getItem('visto:' + tok) || 0; } catch { return 0; } };
+// Se guarda la hora del servidor del último mensaje leído, no la del celular (puede estar adelantada).
+const marcarVisto = tok => { const l = (chats[tok] || {}).lista || []; const t = l.length ? tsMs(l[l.length - 1].t) : 0; try { if (t > visto(tok)) localStorage.setItem('visto:' + tok, String(t)); } catch {} if (chats[tok]) chats[tok].nl = 0; };
+function sinLeer(p) {
+  const c = p.seg && chats[p.seg]; if (!c) return 0;
+  const v = visto(p.seg);
+  return c.lista.filter(m => m.de === 'cliente' && tsMs(m.t) > v).length;
+}
+function bloqueChat(p) {
+  if (!p.seg) return '';
+  const l = (chats[p.seg] || {}).lista || [];
+  return `<div class="card"><h2>Mensajes con ${esc(primerNombre(p.destinatario))}</h2>
+    ${l.length ? l.map(m => `<div class="burbuja ${m.de === 'cliente' ? 'ella' : 'yo'}"><span class="small mute">${m.de === 'cliente' ? 'Cliente' : esc(m.quien || 'Chofer')} · ${esc(horaMsg(tsMs(m.t)))}</span><br>${esc(m.txt)}</div>`).join('') : '<p class="small mute">Todavía no hay mensajes. El cliente te puede escribir desde su página de seguimiento.</p>'}
+    <form id="fmsg" class="row" style="margin-top:8px;flex-wrap:nowrap"><input id="mtxt" maxlength="300" placeholder="Escribile al cliente" autocomplete="off" aria-label="Mensaje al cliente"><button type="submit">Enviar</button></form>
+    <p class="small mute" style="margin-top:6px">Lo ve en su página de seguimiento si la tiene abierta. Si es urgente, usá WhatsApp.</p></div>`;
+}
+const horaMsg = t => (diaDe(t) === hoy() ? '' : fecha(t) + ' ') + hora(t);
+// Cada mensaje tiene un número fijo (c0, c1… del cliente; r0, r1… del chofer): las reglas ponen un tope y nadie puede pisar otro.
+async function mandarMensaje(tok, de, txt, quien, lista) {
+  const pre = de === 'cliente' ? 'c' : 'r';
+  let n = (lista || []).filter(m => String(m.id).startsWith(pre)).length;
+  for (let i = 0; i < 4; i++, n++) {
+    try { await api.enviarMensaje(tok, pre + n, de, txt, quien); return true; } catch (e) { if (i === 3) throw e; }
+  }
+}
+function enlazarChat(p) {
+  const f = $('fmsg'); if (!f || !p.seg) return;
+  marcarVisto(p.seg);
+  f.onsubmit = async ev => {
+    ev.preventDefault(); const txt = $('mtxt').value.trim(); if (!txt) return;
+    const bt = f.querySelector('button'); bt.disabled = true;
+    try { await mandarMensaje(p.seg, 'chofer', txt, primerNombre(yo()), (chats[p.seg] || {}).lista); $('mtxt').value = ''; } catch {}
+    bt.disabled = false;
+  };
+}
+
 // ---------- vistas ----------
+let guardandoLote = false;
 function vistaRuta(app) {
   const me = yo(), lote = leerLote();
   const tengo = Object.values(todos()).filter(p => tenedor(p) === me).sort((a, b) => a.retirado.t - b.retirado.t);
   const mios = tengo.filter(p => !p.devolucion), aDevolver = tengo.filter(p => p.devolucion);
-  const hechos = Object.values(paq).filter(p => p.entregado && p.entregado.chofer === me && diaDe(p.entregado.t) === hoy()).length;
+  const hoyL = ordenarMios(mios.filter(p => !otroDia(p))), manana = mios.filter(p => otroDia(p));
+  const asignados = Object.values(paq).filter(p => !p.retirado && p.asignado && p.asignado.email === usuario.email);
+  const faltan = asignados.filter(p => !lote.ids.includes(p.id));
+  const orden = leerOrden(), pos = {}; orden.ids.forEach((id, i) => { pos[id] = i + 1; });
+  escucharChats(tengo);
+  vigilarPos(!!orden.rid && hoyL.length > 0);
+  const hechos = Object.values(paq).filter(p => p.entregado && p.entregado.email === usuario.email && diaDe(p.entregado.t) === hoy()).length;
   const ids = lote.ids.filter(id => { const p = todos()[id]; return !p || (!p.entregado && tenedor(p) !== me); });
   const tipo = id => { const p = todos()[id]; if (!p) return ''; const h = tenedor(p); return !p.retirado ? 'para retirar' : h === 'Depósito' ? 'lo tomás del depósito' : 'lo tomás de ' + h; };
+  const conMsg = tengo.filter(p => sinLeer(p));
+  const prox = hoyL.find(p => orden.ids.includes(p.id)) || hoyL[0];
+  const fila = p => `<div class="row sp pk"><span>${pos[p.id] ? `<b>${pos[p.id]}.</b> ` : '<b>Nuevo</b> · '}${esc(p.destinatario)} <span class="small mute">· ${esc(p.direccion)}, ${esc(p.barrio)}${p.lat != null && !esExacta(p) ? ' · aprox.' : ''}${p.lat == null ? ' · sin ubicar' : ''}${ultimoIntento(p) ? ' · reintento' : ''}${resp(p) ? ' · ' + esc(resp(p)) : ''}</span></span><a class="btn" href="#p/${esc(p.id)}/a">Abrir</a></div>`;
   app.innerHTML = `<div class="phone">
     <h1>Mi ruta</h1>
-    <p class="mute">${mios.length} por entregar · ${hechos} entregados hoy</p>
+    <p class="mute">${hoyL.length} para hoy${manana.length ? ' · ' + manana.length + ' para otro día' : ''} · ${hechos} entregados hoy</p>
+    ${conMsg.map(p => `<a class="btn main" style="width:100%;margin-top:8px" href="#p/${esc(p.id)}/a">Mensaje de ${esc(primerNombre(p.destinatario))}${pos[p.id] ? ' (parada ' + pos[p.id] + ')' : ''} · Abrir</a>`).join('')}
+    ${prox ? `<div class="card prox"><p class="small mute" style="margin:0">Próxima parada${pos[prox.id] ? ' · ' + pos[prox.id] : ''}</p>
+      <h2 style="margin:4px 0">${esc(prox.destinatario)}</h2><p style="margin:0">${esc(prox.direccion)}, ${esc(prox.barrio)}${prox.entre ? '<br><span class="mute">entre ' + esc(prox.entre) + '</span>' : ''}</p>
+      ${prox.notas ? `<p class="note small" style="margin-top:8px">${esc(prox.notas)}</p>` : ''}${ultimoIntento(prox) ? `<p class="small resp m">Reintento · antes: ${esc(MOTIVOS[ultimoIntento(prox).motivo] || '')}</p>` : ''}
+      <a class="btn main big" style="margin-top:10px" href="#p/${esc(prox.id)}/a">Abrir para entregar</a></div>` : ''}
+    ${bloqueRecorrido(hoyL, orden)}
     <div class="card"><h2>Retiro</h2>
       ${lote.on ? `<p class="note small">Retiro en curso: escaneá cada etiqueta. También sirve la cámara del celular, cada QR se suma solo.</p>
-        <button class="main big" id="seguir">Escanear etiquetas</button>`
+        ${asignados.length ? `<p class="small"><b>Escaneados ${asignados.length - faltan.length} de ${asignados.length} asignados.</b>${faltan.length ? ' Faltan:' : ''}</p>${faltan.slice(0, 30).map(p => `<div class="small mute">${esc(p.codigo)} · ${esc(p.destinatario)} · ${esc(p.vendedor)}</div>`).join('')}${faltan.length > 30 ? `<p class="small mute">Y ${faltan.length - 30} más.</p>` : ''}` : ''}
+        <button class="main big" id="seguir" style="margin-top:8px">Escanear etiquetas</button>`
       : `<p class="small mute">Escaneá todas las etiquetas del retiro y confirmalas juntas con un solo toque.</p>
+        ${asignados.length ? `<p class="small">Te asignaron <b>${asignados.length}</b> para retirar${[...new Set(asignados.map(p => p.vendedor))].length < 4 ? ' en ' + esc([...new Set(asignados.map(p => p.vendedor))].join(', ')) : ''}.</p>` : ''}
         <button class="main big" id="empezar">Empezar retiro</button>`}
       <p id="rmsg" class="small ${msgOk ? 'ok' : 'err'}" style="min-height:1.5em;margin:8px 0 0" aria-live="polite">${esc(msgRuta)}</p>
-      ${ids.length ? `<div>${ids.map(id => `<div class="row sp pk"><span><b>${esc(id)}</b> <span class="small mute">${esc((todos()[id] || {}).barrio || '')} · ${esc(tipo(id))}</span></span><button data-quitar="${esc(id)}">Quitar</button></div>`).join('')}</div>
-        <button class="main big" id="todos" style="margin-top:10px">Retiré todos (${ids.length})</button>` : ''}
+      ${ids.length ? `<details ${ids.length <= 10 ? 'open' : ''}><summary class="small">En la lista: ${ids.length}</summary>${ids.map(id => `<div class="row sp pk"><span><b>${esc(id)}</b> <span class="small mute">${esc((todos()[id] || {}).barrio || '')} · ${esc(tipo(id))}</span></span><button data-quitar="${esc(id)}">Quitar</button></div>`).join('')}</details>
+        ${faltan.length && lote.on ? `<p class="small warn" style="margin-top:8px">Todavía faltan ${faltan.length} de los asignados. Si no están en el local, confirmá igual.</p>` : ''}
+        <button class="main big" id="todos" style="margin-top:10px" ${guardandoLote ? 'disabled' : ''}>${guardandoLote ? 'Guardando…' : 'Retiré todos (' + ids.length + ')'}</button>` : ''}
       ${lote.on ? '<button id="cancelar" style="margin-top:8px;width:100%">Cancelar retiro</button>' : ''}
     </div>
     <div class="card"><h2>Entregar o abrir un paquete</h2>
       <button class="big" id="abrirqr">Escanear un paquete</button>
       <form id="fcod" class="row" style="margin-top:10px;align-items:end">
-        <div style="flex:1 1 150px"><label for="cod" style="margin-top:0">O escribí el código</label><input id="cod" placeholder="ENV-XXXXX" autocomplete="off" autocapitalize="characters"></div>
+        <div style="flex:1 1 150px"><label for="cod" style="margin-top:0">O escribí el código</label><input id="cod" placeholder="ENV-XXXXXX" autocomplete="off" autocapitalize="characters"></div>
         <button type="submit">Abrir</button></form>
     </div>
+    ${hoyL.length ? `<div class="card"><h2>Para hoy (${hoyL.length})</h2>${hoyL.map(fila).join('')}</div>` : '<div class="card"><p class="mute">No tenés paquetes para entregar hoy.</p></div>'}
+    ${manana.length ? `<details class="card"><summary>Para otro día (${manana.length})</summary>${manana.map(p => `<div class="row sp pk"><span>${esc(p.destinatario)} <span class="small mute">· ${esc(p.barrio)} · ${esc(otroDia(p))}</span></span><button data-reint="${esc(p.id)}">Reintentar hoy</button></div>`).join('')}</details>` : ''}
     ${aDevolver.length ? `<div class="card"><h2>Para devolver (${aDevolver.length})</h2>${aDevolver.map(p => `<div class="row sp pk"><span><b>${esc(p.codigo)}</b> <span class="small mute">a ${esc(p.vendedor)} · ${esc(MOTIVOS[(ultimoIntento(p) || {}).motivo] || '')}</span></span><a class="btn" href="#p/${esc(p.id)}/a">Abrir</a></div>`).join('')}</div>` : ''}
-    ${mios.map(p => `<div class="card">
-      <div class="row sp"><b>${esc(p.codigo)}</b><span class="resp ${p.confirmacion && p.confirmacion.respuesta === 'manana' ? 'm' : ''} small">${esc(resp(p))}</span></div>
-      ${ultimoIntento(p) ? `<div class="small resp m">Reintento · antes: ${esc(MOTIVOS[ultimoIntento(p).motivo] || '')}${ultimoIntento(p).nota ? ' (' + esc(ultimoIntento(p).nota) + ')' : ''}</div>` : ''}
-      <div>${esc(p.destinatario)}</div><div class="mute">${esc(p.direccion)}, ${esc(p.barrio)}${p.entre ? ' · entre ' + esc(p.entre) : ''}</div>
-      <div class="row" style="margin-top:8px"><a class="btn" target="_blank" rel="noopener" href="${esc(linkMapa(p))}">Cómo llegar</a><a class="btn" href="#p/${esc(p.id)}/a">Abrir para entregar</a></div>
-      ${bloqueCliente(p)}</div>`).join('') || '<div class="card"><p class="mute">No tenés paquetes en camino.</p></div>'}
   </div>`;
-  enlazarCliente(app);
+  enlazarRecorrido(app, hoyL);
+  app.querySelectorAll('[data-reint]').forEach(b => b.onclick = () => { const r = reintentarHoy(); r.add(b.dataset.reint); try { localStorage.setItem(claveReint(), JSON.stringify([...r])); } catch {} msgRuta = 'Sumado para hoy: reordená el recorrido.'; msgOk = true; render(); });
   const decir = (t, ok) => { msgRuta = t; msgOk = ok; const m = $('rmsg'); if (m) { m.textContent = t; m.className = 'small ' + (ok ? 'ok' : 'err'); } };
   const sumar = async (id, avisar) => {
     const p = await buscar(id);
@@ -412,7 +643,8 @@ function vistaRuta(app) {
     const l = leerLote();
     if (l.ids.includes(id)) return avisar(id + ' ya está en la lista.', false);
     l.ids.push(id); l.on = true; guardarLote(l);
-    avisar('Sumado ' + id + '. Van ' + l.ids.length + '.', true);
+    const asig = Object.values(paq).filter(x => !x.retirado && x.asignado && x.asignado.email === usuario.email);
+    avisar('Sumado ' + id + '. Van ' + l.ids.length + (asig.length ? ' · faltan ' + asig.filter(x => !l.ids.includes(x.id)).length + ' asignados' : '') + '.', true);
   };
   const escanearLote = () => abrirEscaner({ titulo: 'Retiro: escaneá cada etiqueta', boton: 'Listo', alLeer: id => sumar(id, (t, ok) => { escaneando && escaneando.decir(t, ok); msgRuta = t; msgOk = ok; }) });
   const be = $('empezar'); if (be) be.onclick = () => { const l = leerLote(); l.on = true; guardarLote(l); msgRuta = ''; escanearLote(); };
@@ -420,19 +652,22 @@ function vistaRuta(app) {
   const bc = $('cancelar'); if (bc) bc.onclick = () => { guardarLote({ on: false, ids: [] }); msgRuta = ''; render(); };
   app.querySelectorAll('[data-quitar]').forEach(b => b.onclick = () => { const l = leerLote(); l.ids = l.ids.filter(x => x !== b.dataset.quitar); guardarLote(l); render(); });
   $('abrirqr').onclick = () => abrirEscaner({ titulo: 'Escaneá el QR del paquete', alLeer: (id, d, cerrar) => { cerrar(); ir('p/' + id + '/a'); } });
-  $('fcod').onsubmit = ev => { ev.preventDefault(); const id = codigoDe($('cod').value) || codigoDe('ENV-' + $('cod').value); if (!id) return decir('Escribí un código como ENV-K3P7R.', false); ir('p/' + id + '/a'); };
+  $('fcod').onsubmit = ev => { ev.preventDefault(); const id = codigoDe($('cod').value) || codigoDe('ENV-' + $('cod').value); if (!id) return decir('Escribí un código como ENV-K3P7RA.', false); ir('p/' + id + '/a'); };
   const bt = $('todos');
   if (bt) bt.onclick = async () => {
-    bt.disabled = true; bt.textContent = 'Guardando…';
-    const pos = await ubicar(); let ok = 0; const quedan = [];
-    for (const id of ids) {
-      const p = await buscar(id);
-      if (!p || p.entregado || (p.devolucion && p.devolucion.hecha) || tenedor(p) === me) continue;
-      try { await retirar(p, pos); ok++; } catch { quedan.push(id); }
+    if (guardandoLote) return;
+    guardandoLote = true; bt.disabled = true; bt.textContent = 'Guardando…';
+    const pos = await ubicarRapido(); let ok = 0; const quedan = [];
+    const lista = [];
+    for (const id of ids) { const p = await buscar(id); if (p && !p.entregado && !(p.devolucion && p.devolucion.hecha) && tenedor(p) !== me) lista.push(p); else if (!p) quedan.push(id); }
+    for (let i = 0; i < lista.length; i += 25) {
+      const r = await Promise.allSettled(lista.slice(i, i + 25).map(p => retirar(p, pos)));
+      r.forEach((x, k) => { if (x.status === 'fulfilled') ok++; else quedan.push(lista[i + k].id); });
     }
+    guardandoLote = false;
     guardarLote({ on: quedan.length > 0, ids: quedan });
     msgOk = !quedan.length;
-    msgRuta = 'Registrados ' + ok + ' paquetes' + (pos ? ' con tu ubicación' : '') + '.' + (quedan.length ? ' ' + quedan.length + ' no se pudieron guardar; probá de nuevo.' : ' Ahora preguntales a los clientes si reciben hoy.');
+    msgRuta = 'Registrados ' + ok + ' paquetes' + (pos ? ' con tu ubicación' : '') + '.' + (quedan.length ? ' ' + quedan.length + ' no se pudieron guardar; probá de nuevo.' : ' Ahora ordená el recorrido y preguntales a los clientes si reciben hoy.');
     render();
   };
 }
@@ -458,12 +693,18 @@ async function vistaPaquete(app, id, directo) {
   const info = `<p class="small mute">${esc(p.codigo)} · ${esc(p.zona || '')} · creado ${esc(fecha(p.creado))}</p>
     <h1>${esc(p.destinatario)}</h1>
     <p>${esc(p.direccion)}, ${esc(p.barrio)}${p.entre ? '<br><span class="mute">entre ' + esc(p.entre) + '</span>' : ''}</p>
-    <p class="small mute">Vende ${esc(p.vendedor)} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''}</p>
+    <p class="small mute">Vende ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''}</p>
+    ${p.notas ? `<p class="note small">${esc(p.notas)}</p>` : ''}
     <div class="row"><span class="pill ${k}">${t}</span>${h ? `<span class="small">Lo tiene: <b>${esc(h)}</b></span>` : ''}</div>`;
+  const bloqueLink = p.seg ? `<div class="card"><h2>Seguimiento para el cliente</h2><p class="small mute">Mandale este link: ve el estado, el mapa cuando el chofer está cerca y le puede escribir.</p>
+      <div class="row"><button id="bcopia">Copiar link</button><a class="btn" target="_blank" rel="noopener" href="${esc(linkSeg(p))}">Ver como cliente</a>${telWa(p.tel) ? `<a class="btn" target="_blank" rel="noopener" href="${esc('https://wa.me/' + telWa(p.tel) + '?text=' + encodeURIComponent('Hola ' + primerNombre(p.destinatario) + ', tu envío de ' + p.vendedor + ' ya está en camino con ' + NEGOCIO + '. Podés seguirlo acá: ' + linkSeg(p)))}">Mandar por WhatsApp</a>` : ''}</div><p id="bcmsg" class="small ok" style="margin:6px 0 0"></p></div>` : '';
+  const copiar = () => { const b = $('bcopia'); if (b) b.onclick = async () => { try { await navigator.clipboard.writeText(linkSeg(p)); $('bcmsg').textContent = 'Copiado.'; } catch { $('bcmsg').textContent = linkSeg(p); } }; };
   if (!maneja()) {
-    app.innerHTML = `<div class="phone card">${info}<p class="small mute" style="margin-top:12px">${historia(p)}</p></div>`;
+    app.innerHTML = `<div class="phone"><div class="card">${info}<p class="small mute" style="margin-top:12px">${historia(p)}</p></div>${p.entregado ? '' : bloqueLink}</div>`;
+    copiar();
     return;
   }
+  escucharChats(Object.values(todos()).filter(x => tenedor(x) === me && x.id !== p.id).concat(mio || esAdmin() ? [p] : []));
   app.innerHTML = `<div class="phone">${info}
     <div class="card">
       ${!p.retirado ? '<button class="main big" id="bret">Retiré</button>' : ''}
@@ -485,6 +726,8 @@ async function vistaPaquete(app, id, directo) {
       ${mio && !p.devolucion ? bloqueCliente(p) : ''}
       ${mio ? `<a class="btn" style="width:100%;margin-top:10px" target="_blank" rel="noopener" href="${esc(linkMapa(p))}">Cómo llegar</a>` : ''}
     </div>
+    ${(mio || esAdmin()) && !p.entregado && !(p.devolucion && p.devolucion.hecha) ? bloqueChat(p) : ''}
+    ${esAdmin() && !p.entregado ? bloqueLink : ''}
     <p class="small mute" style="margin-top:12px">${historia(p)}</p>
     ${esAdmin() && !p.entregado ? `<details class="card"><summary>Corregir dirección o teléfono</summary>
       <form id="fcor"><label for="cdir">Dirección</label><input id="cdir" value="${esc(p.direccion)}" required autocomplete="off">
@@ -495,44 +738,70 @@ async function vistaPaquete(app, id, directo) {
         <button class="main" type="submit" style="width:100%;margin-top:10px">Guardar cambios</button><p id="cmsg2" class="small" style="margin-top:6px"></p></form></details>` : ''}
     <p class="small mute">Cada botón guarda la hora y dónde estás. <a href="#ruta">Mi ruta</a></p></div>`;
   enlazarCliente(app);
+  enlazarChat(p); copiar();
   const fallo = e => { $('perr').textContent = 'No se pudo guardar. Revisá la señal y probá de nuevo.' + (e && e.code === 'permission-denied' ? ' (Sin permiso)' : ''); };
   const accion = (btn, fn) => async () => { btn.disabled = true; try { await fn(); } catch (e) { btn.disabled = false; fallo(e); } };
-  const b1 = $('bret'); if (b1) b1.onclick = accion(b1, async () => { const u = await retirar(p, await ubicar()); ofrecerDeshacer('Retirado ' + id, u); });
-  const b2 = $('btomo'); if (b2) b2.onclick = accion(b2, async () => { const u = await retirar(p, await ubicar()); ofrecerDeshacer('Ahora lo tenés vos', u); });
+  const b1 = $('bret'); if (b1) b1.onclick = accion(b1, async () => { const pos = await ubicarRapido(); const u = await retirar(p, pos); compartirPos(pos); ofrecerDeshacer('Retirado ' + id, u); });
+  const b2 = $('btomo'); if (b2) b2.onclick = accion(b2, async () => { const u = await retirar(p, await ubicarRapido()); ofrecerDeshacer('Ahora lo tenés vos', u); });
   const b3 = $('bent'); if (b3) b3.onclick = accion(b3, async () => {
-    await api.actualizar(id, { entregado: { t: Date.now(), chofer: me, email: usuario.email, pos: await ubicar() } });
-    ofrecerDeshacer('Entregado ' + id, () => api.actualizar(id, { entregado: null }));
+    const te = Date.now(), pos = await ubicarRapido();
+    // El seguimiento del cliente y el recorrido se actualizan a la vez, sin esperar la respuesta del servidor.
+    const w = api.actualizar(id, { entregado: { t: te, chofer: me, email: usuario.email, pos } });
+    seg(p, { hitos: { entregado: te }, ...finSeg(p) }); marcarRecorrido(p); compartirPos(pos, true);
+    await w;
+    ofrecerDeshacer('Entregado ' + id, () => { seg(p, { hitos: { entregado: null }, destino: destinoDe(p) }); marcarRecorrido(p, true); return api.actualizar(id, { entregado: null }); });
+    if (mio && ruta().v === 'paquete') ir('ruta');
   });
   const bf = $('bfal'); if (bf) bf.onclick = () => { const f = $('ffal'); f.hidden = !f.hidden; bf.setAttribute('aria-expanded', String(!f.hidden)); };
   const ff = $('ffal'); if (ff) ff.onsubmit = async ev => {
     ev.preventDefault();
     const bt = ff.querySelector('button[type=submit]'); bt.disabled = true;
     const sel = ff.querySelector('input[name=motivo]:checked'), motivo = sel ? sel.value : 'otro', nota = ($('fnota').value || '').trim();
-    const intento = { t: Date.now(), chofer: me, email: usuario.email, motivo, nota, pos: await ubicar() };
+    const intento = { t: Date.now(), chofer: me, email: usuario.email, motivo, nota, pos: await ubicarRapido() };
     const n = (p.intentos || []).length + 1, devolver = motivo === 'rechazado' || n >= MAX_INTENTOS;
     const previos = p.intentos || [];
     try {
-      await api.agregarIntento(id, intento, devolver ? { devolucion: { t: intento.t, motivo, hecha: null } } : {});
-      ofrecerDeshacer(devolver ? 'Pasó a devolución' : 'Intento guardado', () => api.actualizar(id, { intentos: previos, devolucion: null }));
+      const w = api.agregarIntento(id, intento, devolver ? { devolucion: { t: intento.t, motivo, hecha: null } } : {});
+      seg(p, { hitos: { intento: { t: intento.t, motivo: MOTIVOS[motivo] || motivo, n }, ...(devolver ? { devolucion: intento.t } : {}) }, vivo: null }); marcarRecorrido(p); compartirPos(intento.pos, true);
+      await w;
+      const ia = previos.length ? previos[previos.length - 1] : null;
+      ofrecerDeshacer(devolver ? 'Pasó a devolución' : 'Intento guardado', () => { seg(p, { hitos: { intento: ia ? { t: ia.t, motivo: MOTIVOS[ia.motivo] || ia.motivo, n: previos.length } : null, devolucion: null } }); marcarRecorrido(p, true); return api.actualizar(id, { intentos: previos, devolucion: null }); });
       if (['ausente', 'no_atiende', 'direccion'].includes(motivo)) avisoFallo(p, motivo, devolver);
+      const vr = $('avisofal'); if (vr) vr.innerHTML += '<a class="btn big" style="margin-top:8px" href="#ruta">Volver a Mi ruta</a>';
     } catch (e) { bt.disabled = false; fallo(e); }
   };
   const bd = $('bdev'); if (bd) bd.onclick = accion(bd, async () => {
     const dv = p.devolucion || {};
-    await api.actualizar(id, { devolucion: { ...dv, hecha: { t: Date.now(), chofer: me, email: usuario.email, pos: await ubicar() } } });
-    ofrecerDeshacer('Devuelto a ' + p.vendedor, () => api.actualizar(id, { devolucion: { ...dv, hecha: null } }));
+    const td = Date.now();
+    const w = api.actualizar(id, { devolucion: { ...dv, hecha: { t: td, chofer: me, email: usuario.email, pos: await ubicarRapido() } } });
+    seg(p, { hitos: { devuelto: td }, ...finSeg(p) });
+    await w;
+    ofrecerDeshacer('Devuelto a ' + p.vendedor, () => { seg(p, { hitos: { devuelto: null }, destino: destinoDe(p) }); return api.actualizar(id, { devolucion: { ...dv, hecha: null } }); });
   });
   const fc = $('fcor'); if (fc) fc.onsubmit = async ev => {
     ev.preventDefault();
     const d = { direccion: $('cdir').value.trim(), entre: $('centre').value.trim(), barrio: $('cbar').value.trim(), tel: $('ctel').value.trim() };
     const ri = $('creint'); if (ri && ri.checked) d.devolucion = null;
-    try { await api.actualizar(id, d); $('cmsg2').className = 'small ok'; $('cmsg2').textContent = 'Guardado.'; }
+    if (d.direccion !== p.direccion || d.barrio !== p.barrio) {
+      $('cmsg2').className = 'small'; $('cmsg2').textContent = 'Ubicando la dirección nueva…';
+      const [c] = await geocodificar([d]).catch(() => [null]);
+      Object.assign(d, c ? { lat: c.lat, lng: c.lng, geo: c.fuente } : { lat: null, lng: null, geo: null });
+    }
+    try {
+      await api.actualizar(id, d);
+      const sd = { barrio: d.barrio };
+      if ('lat' in d) sd.destino = d.lat != null ? { lat: +d.lat.toFixed(4), lng: +d.lng.toFixed(4) } : null;
+      if (ri && ri.checked) sd.hitos = { devolucion: null, intento: null };
+      seg(p, sd);
+      $('cmsg2').className = 'small ok'; $('cmsg2').textContent = 'Guardado.' + (d.lat === null ? ' No pude ubicarla en el mapa: el recorrido la pone al final.' : ''); }
     catch (e) { $('cmsg2').className = 'small err'; $('cmsg2').textContent = 'No se pudo guardar: ' + (e.message || e); }
   };
   const b4 = $('bdep'); if (b4) b4.onclick = accion(b4, async () => {
     const previos = p.pases || [];
-    await api.agregarPase(id, { t: Date.now(), tipo: 'deposito', de: me, a: 'Depósito', email: usuario.email, pos: await ubicar() });
-    ofrecerDeshacer('Dejado en depósito', () => api.actualizar(id, { pases: previos }));
+    const td = Date.now();
+    await api.agregarPase(id, { t: td, tipo: 'deposito', de: me, a: 'Depósito', email: usuario.email, pos: await ubicarRapido() });
+    seg(p, { hitos: { deposito: td }, chofer: '', rec: '', vivo: null }); marcarRecorrido(p);
+    ofrecerDeshacer('Dejado en depósito', () => { seg(p, { hitos: { deposito: null }, chofer: primerNombre(me) }); return api.actualizar(id, { pases: previos }); });
   });
 }
 
@@ -542,7 +811,8 @@ function filaPaquete(x, botones) {
     <div class="row sp"><b>${esc(x.codigo)}</b><span class="pill ${k}">${t}</span></div>
     <div class="small">${esc(x.destinatario)} · ${esc(x.direccion)}, ${esc(x.barrio)}</div>
     <div class="small mute">${esc(x.vendedor)} · ${historia(x)}</div>
-    ${h ? `<div class="small">Lo tiene: <b>${esc(h)}</b></div>` : ''}
+    ${h ? `<div class="small">Lo tiene: <b>${esc(h)}</b></div>` : x.asignado && !x.retirado ? `<div class="small">Asignado a <b>${esc(x.asignado.nombre)}</b></div>` : ''}
+    ${x.lat == null && !x.entregado ? '<div class="small warn">Sin ubicar en el mapa</div>' : ''}
     ${x.confirmacion && !x.entregado ? `<div class="small resp ${x.confirmacion.respuesta === 'manana' ? 'm' : ''}">${esc(resp(x))}</div>` : ''}
     ${botones || ''}</div>`;
 }
@@ -565,6 +835,7 @@ function vistaPanel(app) {
   const filtro = (vistaPanel.f || '').toLowerCase();
   const lista = Object.values(paq).sort((a, b) => (prioridad(a) - prioridad(b)) || ((b.creado || 0) - (a.creado || 0)));
   const vis = lista.filter(x => !filtro || [x.codigo, x.destinatario, x.direccion, x.barrio, x.vendedor].join(' ').toLowerCase().includes(filtro));
+  const sinMapa = lista.filter(x => x.lat == null && !x.entregado && !(x.devolucion && x.devolucion.hecha)).length;
   const vends = [...new Set(lista.map(x => x.vendedor).filter(Boolean).concat(usuarios.filter(u => u.rol === 'vendedor').map(u => u.vendedor)))].sort();
   app.innerHTML = `<h1>Panel</h1>
     ${error ? `<p class="err small">${esc(error)}</p>` : ''}
@@ -585,7 +856,8 @@ function vistaPanel(app) {
         <button class="main" type="submit" style="margin-top:12px;width:100%">Crear paquete y ver etiqueta</button>
         <p id="nmsg" class="small err" style="margin-top:8px"></p>
       </form>
-      <div class="card"><div class="row sp"><h2 style="margin:0">Paquetes de los últimos ${DIAS_VISIBLES} días</h2></div>
+      <div class="card"><div class="row sp"><h2 style="margin:0">Paquetes de los últimos ${DIAS_VISIBLES} días</h2>${sinMapa ? `<button id="bubicar">Ubicar ${sinMapa} sin mapa</button>` : ''}</div>
+        <p class="small" style="margin:8px 0 0"><a href="#cargar">Cargar varios pedidos</a> · <a href="#rutas">Repartir entre choferes</a></p>
         <input id="filtro" placeholder="Buscar por código, nombre, barrio o vendedor" value="${esc(vistaPanel.f || '')}" style="margin:10px 0" aria-label="Buscar paquetes">
         ${vis.map(x => filaPaquete(x, `<div class="row" style="margin-top:6px"><a class="btn" href="#etiqueta/${esc(x.id)}">Etiqueta</a><a class="btn" href="#p/${esc(x.id)}/a">Abrir</a><button class="peligro" data-borrar="${esc(x.id)}">${borrarPend === x.id ? '¿Seguro? Tocá de nuevo' : 'Borrar'}</button></div>`)).join('') || '<p class="mute">No hay paquetes.</p>'}
       </div>
@@ -599,19 +871,29 @@ function vistaPanel(app) {
   });
   $('fnuevo').onsubmit = async ev => {
     ev.preventDefault();
-    const bt = ev.target.querySelector('button[type=submit]'); bt.disabled = true;
-    let id = null;
-    for (let i = 0; i < 5 && !id; i++) {
-      const c = 'ENV-' + Array.from({ length: 5 }, () => LETRAS[Math.floor(Math.random() * LETRAS.length)]).join('');
-      if (!todos()[c] && !(await api.getPaquete(c).catch(() => null))) id = c;
+    const bt = ev.target.querySelector('button[type=submit]'); bt.disabled = true; bt.textContent = 'Ubicando la dirección…';
+    const v = s => $(s).value.trim();
+    const e = { destinatario: v('nd'), direccion: v('ndir'), entre: v('nentre'), barrio: v('nbar'), tel: v('ntel'), vendedor: v('nven'), bultos: Math.max(1, parseInt(v('nbul'), 10) || 1), zona: v('nzona') };
+    vistaPanel.ultVend = e.vendedor;
+    try {
+      const [c] = await geocodificar([e]).catch(() => [null]);
+      if (c) Object.assign(e, { lat: c.lat, lng: c.lng, geo: c.fuente });
+      const x = await armarPaquete(e);
+      await api.crearEnvios([x]);
+      sueltos[x.paquete.id] = x.paquete; ir('etiqueta/' + x.paquete.id);
+    } catch (err) { bt.disabled = false; bt.textContent = 'Crear paquete y ver etiqueta'; $('nmsg').textContent = 'No se pudo crear: ' + (err.message || err); }
+  };
+  const bu = $('bubicar'); if (bu) bu.onclick = async () => {
+    const falta = lista.filter(x => x.lat == null && !x.entregado && !(x.devolucion && x.devolucion.hecha));
+    bu.disabled = true;
+    const cs = await geocodificar(falta, { avance: (a, b, f) => { bu.textContent = 'Ubicando ' + a + ' de ' + b + (f === 'mapa' ? ' (mapa)' : '') + '…'; } });
+    let ok = 0;
+    for (let i = 0; i < falta.length; i++) {
+      const c = cs[i], x = falta[i]; if (!c) continue; ok++;
+      api.actualizar(x.id, { lat: c.lat, lng: c.lng, geo: c.fuente }).catch(() => {});
+      if (x.seg) seg(x, { destino: { lat: +c.lat.toFixed(4), lng: +c.lng.toFixed(4) } });
     }
-    if (!id) { bt.disabled = false; $('nmsg').textContent = 'No se pudo generar un código. Probá de nuevo.'; return; }
-    const t = Date.now(), v = s => $(s).value.trim();
-    const p = { id, codigo: id, destinatario: v('nd'), direccion: v('ndir'), entre: v('nentre'), barrio: v('nbar'), tel: v('ntel'), vendedor: v('nven'),
-      bultos: Math.max(1, parseInt(v('nbul'), 10) || 1), zona: v('nzona'), creado: t, dia: diaDe(t), retirado: null, entregado: null, llegando: null, confirmacion: null, pases: [] };
-    vistaPanel.ultVend = p.vendedor;
-    try { await api.crearPaquete(p); sueltos[id] = p; ir('etiqueta/' + id); }
-    catch (e) { bt.disabled = false; $('nmsg').textContent = 'No se pudo crear: ' + (e.message || e); }
+    bu.textContent = 'Ubicados ' + ok + ' de ' + falta.length; 
   };
 }
 
@@ -620,7 +902,7 @@ function etiquetaHTML(p) {
     <div class="hd"><span>${esc(NEGOCIO.toUpperCase())}</span><span class="zn">${esc(p.zona || '')}</span></div>
     <div class="cod">${esc(p.codigo)}</div>
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}</div>
-      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
+      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
     <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
     <div class="ft"><b>Chofer</b><br>Escaneá este QR con la cámara al retirar y al entregar, y tocá el botón. La primera vez entrás con tu cuenta de Google; si no tenés acceso, pedíselo a ${esc(CONTACTO_ACCESO)}.</div>
   </div>`;
@@ -628,31 +910,350 @@ function etiquetaHTML(p) {
 function vistaEtiqueta(app, id) {
   const p = todos()[id];
   if (!p) { buscar(id).then(x => { if (x && ruta().id === id) render(); }); app.innerHTML = '<p class="mute">Buscando…</p>'; return; }
-  app.innerHTML = `<div class="row noprint" style="justify-content:center;margin-bottom:12px"><button class="main" id="imp">Imprimir</button><a class="btn" href="#panel">Volver al panel</a></div>${etiquetaHTML(p)}
+  hojaA4(false);
+  app.innerHTML = `<div class="row noprint" style="justify-content:center;margin-bottom:12px"><button class="main" id="imp">Imprimir</button><a class="btn" href="${esAdmin() ? '#panel' : '#inicio'}">Volver</a></div>${etiquetaHTML(p)}
+    ${p.lat == null && !p.retirado ? '<p class="note small noprint" style="max-width:100mm;margin:0 auto 10px">No pudimos ubicar esta dirección en el mapa. Se entrega igual, pero en el recorrido va al final. Si está mal escrita, corregila antes de imprimir.</p>' : ''}
     <p class="small mute noprint" style="text-align:center">Tamaño 10 × 15 cm. En la ventana de impresión elegí la impresora de etiquetas y escala 100%.</p>`;
   $('imp').onclick = () => window.print();
   if (!window.qrcode) cargarQRGen().then(render).catch(() => {});
 }
-function vistaImprimir(app) {
-  const sel = vistaImprimir.sel || (vistaImprimir.sel = 'hoy');
-  const lista = Object.values(paq).filter(x => !x.retirado && (sel === 'todos' || x.dia === hoy())).sort((a, b) => (a.creado || 0) - (b.creado || 0));
+function vistaImprimir(app, carga) {
+  const sel = carga ? 'carga' : (vistaImprimir.sel || (vistaImprimir.sel = 'hoy'));
+  const lista = Object.values(paq).filter(x => !x.retirado && !x.entregado && (sel === 'carga' ? x.carga === carga : sel === 'todos' || x.dia === hoy()))
+    .sort((a, b) => ((a.creado || 0) - (b.creado || 0)) || String(a.pedido).localeCompare(String(b.pedido), 'es', { numeric: true }));
   app.innerHTML = `<div class="noprint"><h1>Imprimir etiquetas</h1>
-      <div class="row" style="margin-bottom:12px"><select id="isel" aria-label="Qué etiquetas"><option value="hoy" ${sel === 'hoy' ? 'selected' : ''}>Sin retirar, creadas hoy</option><option value="todos" ${sel === 'todos' ? 'selected' : ''}>Todas las sin retirar</option></select>
-      <button class="main" id="imp" ${lista.length ? '' : 'disabled'}>Imprimir ${lista.length}</button></div></div>
+      <div class="row" style="margin-bottom:12px"><select id="isel" aria-label="Qué etiquetas">${carga ? '<option value="carga" selected>Las de esta carga</option>' : ''}<option value="hoy" ${sel === 'hoy' ? 'selected' : ''}>Sin retirar, creadas hoy</option><option value="todos" ${sel === 'todos' ? 'selected' : ''}>Todas las sin retirar</option></select>
+      <select id="ihoja" aria-label="Tamaño de hoja"><option value="etq" ${vistaImprimir.hoja !== 'a4' ? 'selected' : ''}>Impresora de etiquetas 10×15</option><option value="a4" ${vistaImprimir.hoja === 'a4' ? 'selected' : ''}>Hoja A4, 4 por hoja</option></select>
+      <button class="main" id="imp" ${lista.length ? '' : 'disabled'}>Imprimir ${lista.length}</button></div>
+      ${lista.length > 60 ? '<p class="small mute">Son muchas: la vista previa puede tardar unos segundos en armarse.</p>' : ''}</div>
     ${lista.map(etiquetaHTML).join('') || '<p class="mute">No hay etiquetas para imprimir.</p>'}`;
-  $('isel').onchange = e => { vistaImprimir.sel = e.target.value; render(); };
+  $('isel').onchange = e => { vistaImprimir.sel = e.target.value; if (e.target.value === 'carga') return; if (carga) ir('imprimir'); else render(); };
+  $('ihoja').onchange = e => { vistaImprimir.hoja = e.target.value; hojaA4(e.target.value === 'a4'); };
+  hojaA4(vistaImprimir.hoja === 'a4');
   $('imp').onclick = () => window.print();
   if (!window.qrcode) cargarQRGen().then(render).catch(() => {});
 }
 
+// A4 con 4 etiquetas por hoja: se cambia el tamaño de página solo mientras se imprime desde acá.
+function hojaA4(on) {
+  let st = document.getElementById('hojaA4');
+  if (!on) { if (st) st.remove(); document.body.classList && document.body.classList.remove('a4'); return; }
+  if (!st) { st = document.createElement('style'); st.id = 'hojaA4'; st.textContent = '@media print{@page{size:A4;margin:5mm}main{display:grid;grid-template-columns:100mm 100mm;gap:0;justify-content:center}.etq{height:143mm!important;min-height:0;page-break-after:auto!important;break-after:auto!important;break-inside:avoid;border:1px dashed #999!important}}'; document.head.appendChild(st); }
+}
+function csvLinks(lista) {
+  const c = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const f = ['sep=;', ['Pedido', 'Código', 'Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Link de seguimiento'].map(c).join(';')]
+    .concat(lista.map(x => [x.pedido, x.codigo, x.destinatario, x.tel, x.direccion, x.barrio, linkSeg(x)].map(c).join(';')));
+  return 'data:text/csv;charset=utf-8,' + encodeURIComponent('\uFEFF' + f.join('\r\n'));
+}
+
 function vistaVendedor(app, nombre) {
-  const mios = Object.values(paq).filter(x => x.vendedor === nombre).sort((a, b) => (b.creado || 0) - (a.creado || 0));
+  const mios = Object.values(paq).filter(x => x.vendedor === nombre).sort((a, b) => (prioridad(a) - prioridad(b)) || ((b.creado || 0) - (a.creado || 0)));
+  const activos = mios.filter(x => !x.entregado && !(x.devolucion && x.devolucion.hecha) && x.seg);
   app.innerHTML = `<div class="phone">
     <p class="small mute">${esc(NEGOCIO)} · vendedor</p><h1>Envíos de ${esc(nombre)}</h1>
     ${contar(mios)}
-    <div class="card">${mios.map(x => filaPaquete(x)).join('') || '<p class="mute">Todavía no hay envíos en los últimos días.</p>'}</div>
+    ${rol() === 'vendedor' ? `<div class="row" style="margin-top:12px"><a class="btn main" href="#cargar">Cargar pedidos</a><a class="btn" href="#imprimir">Imprimir etiquetas</a>${activos.length ? `<a class="btn" download="links-seguimiento.csv" href="${csvLinks(activos)}">Bajar links de seguimiento</a>` : ''}</div>` : ''}
+    <div class="card">${mios.map(x => filaPaquete(x, x.seg && !x.entregado ? `<div class="row" style="margin-top:6px">${rol() === 'vendedor' && !x.retirado ? `<a class="btn" href="#etiqueta/${esc(x.id)}">Etiqueta</a>` : ''}<a class="btn" href="#p/${esc(x.id)}">Ver y copiar link</a></div>` : '')).join('') || '<p class="mute">Todavía no hay envíos en los últimos días.</p>'}</div>
     <p class="small mute" style="margin-top:12px">Se actualiza sola cada vez que el chofer toca un botón.${esAdmin() ? ' <a href="#panel">Volver al panel</a>' : ''}</p></div>`;
 }
+
+// ---------- carga de pedidos (uno o muchos) ----------
+export const guardaId = (vend, pedido) => (String(vend) + '__' + String(pedido).replace(/\//g, '-')).slice(0, 400);
+const zonaDe = barrio => esCaba(barrio) ? 'CABA · 24 h' : 'GBA · 48 h';
+function vistaCargar(app) {
+  const st = vistaCargar.st || (vistaCargar.st = { paso: 'subir' });
+  const fijo = rol() === 'vendedor' ? perfil.vendedor : '';
+  const vends = [...new Set(Object.values(paq).map(x => x.vendedor).filter(Boolean).concat(usuarios.filter(u => u.rol === 'vendedor').map(u => u.vendedor)))].sort();
+  const vend = fijo || st.vendedor || vistaPanel.ultVend || '';
+  const yaCargados = () => new Set(Object.values(paq).filter(x => x.pedido).map(x => x.vendedor + '|' + x.pedido).concat([...(st.remotos || [])]));
+  const huellas = () => new Map(Object.values(paq).filter(x => !x.pedido).map(x => [huella(x), fecha(x.creado)]));
+  const recalcular = () => { st.res = armarEnvios(st.filas, st.mapa, { vendedor: fijo || st.vendedor, yaCargados: yaCargados(), huellas: huellas() }); };
+  // Busca en la base los pedidos de la planilla que ya se cargaron alguna vez (aunque sea hace meses).
+  const revisarRemotos = async () => {
+    const pend = st.res.envios.filter(e => e.pedido);
+    if (!pend.length || !api.pedidosCargados) return;
+    const ya = await api.pedidosCargados(pend.map(e => guardaId(e.vendedor, e.pedido))).catch(() => new Set());
+    st.remotos = new Set(pend.filter(e => ya.has(guardaId(e.vendedor, e.pedido))).map(e => e.vendedor + '|' + e.pedido));
+    if (st.remotos.size) recalcular();
+  };
+  const cabeza = `<h1>Cargar pedidos</h1>${fijo ? `<p class="mute">Como ${esc(fijo)}</p>` : ''}`;
+
+  if (st.paso === 'subir') {
+    app.innerHTML = `<div class="phone">${cabeza}
+      ${fijo ? '' : `<label for="cven">Vendedor</label><input id="cven" list="lvend2" value="${esc(vend)}" autocomplete="off" placeholder="Nombre del vendedor"><datalist id="lvend2">${vends.map(v => `<option value="${esc(v)}">`).join('')}</datalist>`}
+      <div class="card"><h2>Varios pedidos</h2>
+        <p class="small mute">Subí la planilla de ventas de tu tienda (Tiendanube, Shopify, WooCommerce) o una de Excel o Google Sheets guardada como CSV. Las columnas se reconocen solas y antes de crear nada te mostramos qué entendimos.</p>
+        <label for="carch">Archivo CSV</label><input id="carch" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain">
+        <label for="cpeg">O pegá las filas copiadas de la planilla, con la fila de títulos</label><textarea id="cpeg" rows="5" placeholder="Pedido	Nombre	Dirección	Barrio	WhatsApp"></textarea>
+        <button class="main big" id="cleer" style="margin-top:10px">Revisar pedidos</button>
+        <p class="small" style="margin-top:8px"><a download="planilla-modelo.csv" href="${'data:text/csv;charset=utf-8,' + encodeURIComponent('\uFEFF' + plantillaCSV())}">Bajar planilla modelo</a> · Hasta ${MAX_IMPORT} pedidos por vez.</p>
+        <p id="cmsg" class="small err" aria-live="polite">${esc(st.msg || '')}</p></div>
+      <div class="card"><h2>Un pedido</h2>
+        <form id="cuno"><label for="u1">Nombre de quien recibe</label><input id="u1" required autocomplete="off">
+          <label for="u2">Calle y número, piso y depto</label><input id="u2" required autocomplete="off" placeholder="Av. Rivadavia 5000 3B">
+          <label for="u3">Barrio o localidad</label><input id="u3" required autocomplete="off">
+          <label for="u4">Entre calles</label><input id="u4" autocomplete="off">
+          <label for="u5">WhatsApp</label><input id="u5" inputmode="tel" autocomplete="off" placeholder="11 2345 6789">
+          <label for="u6">Indicaciones para el chofer</label><input id="u6" autocomplete="off" placeholder="Timbre roto, dejar en portería">
+          <label for="u7">N° de pedido (opcional)</label><input id="u7" autocomplete="off">
+          <button class="main" type="submit" style="width:100%;margin-top:12px">Crear y ver etiqueta</button><p id="umsg2" class="small err" style="margin-top:6px"></p></form></div></div>`;
+    const cv = $('cven'); if (cv) cv.oninput = () => { st.vendedor = cv.value.trim(); };
+    $('cleer').onclick = async () => {
+      st.vendedor = fijo || (cv ? cv.value.trim() : '');
+      let txt = $('cpeg').value;
+      const f = $('carch').files && $('carch').files[0];
+      if (f) txt = decodificar(await f.arrayBuffer());
+      if (!txt.trim()) { st.msg = 'Elegí un archivo o pegá las filas.'; return render(); }
+      if (f && /\.xlsx?$/i.test(f.name)) { st.msg = 'Ese es un archivo de Excel. Guardalo como CSV (Archivo, Guardar como, CSV) o copiá las filas y pegalas acá.'; return render(); }
+      let filas = leerCSV(txt);
+      filas = filas.slice(buscarEncabezado(filas));
+      if (filas.length < 2) { st.msg = 'No encontré filas de pedidos. Fijate que esté la fila de títulos y al menos un pedido.'; return render(); }
+      if (filas.length - 1 > MAX_IMPORT * 4) { st.msg = 'Son demasiadas filas de una vez. Partilo en archivos de hasta ' + MAX_IMPORT + ' pedidos.'; return render(); }
+      st.filas = filas; st.mapa = mapearColumnas(filas[0]); st.msg = ''; st.remotos = new Set(); recalcular();
+      if (!st.vendedor && !('vendedor' in st.mapa)) { st.msg = 'Poné el nombre del vendedor arriba.'; return render(); }
+      $('cleer').disabled = true; $('cleer').textContent = 'Revisando…';
+      await revisarRemotos();
+      st.paso = 'revisar'; render();
+    };
+    $('cuno').onsubmit = async ev => {
+      ev.preventDefault();
+      const vv = fijo || (cv ? cv.value.trim() : '');
+      if (!vv) { $('umsg2').textContent = 'Poné el nombre del vendedor arriba.'; return; }
+      const bt = ev.target.querySelector('button'); bt.disabled = true; bt.textContent = 'Ubicando la dirección…';
+      const g = id => $(id).value.trim();
+      const e = { destinatario: g('u1'), direccion: g('u2'), barrio: g('u3'), entre: g('u4'), tel: g('u5'), notas: g('u6'), pedido: g('u7').replace(/^#/, ''), vendedor: vv, bultos: 1 };
+      if (e.pedido && (yaCargados().has(vv + '|' + e.pedido) || (api.pedidosCargados && (await api.pedidosCargados([guardaId(vv, e.pedido)]).catch(() => new Set())).size))) { bt.disabled = false; bt.textContent = 'Crear y ver etiqueta'; $('umsg2').textContent = 'El pedido ' + e.pedido + ' ya está cargado.'; return; }
+      try {
+        const [c] = await geocodificar([e]).catch(() => [null]);
+        if (c) Object.assign(e, { lat: c.lat, lng: c.lng, geo: c.fuente });
+        const x = await armarPaquete(e, { zona: zonaDe(e.barrio) });
+        if (e.pedido) x.guarda = guardaId(vv, e.pedido);
+        await api.crearEnvios([x]);
+        sueltos[x.paquete.id] = x.paquete; ir('etiqueta/' + x.paquete.id);
+      } catch (err) { bt.disabled = false; bt.textContent = 'Crear y ver etiqueta'; $('umsg2').textContent = 'No se pudo crear: ' + (err.message || err); }
+    };
+    return;
+  }
+
+  if (st.paso === 'revisar') {
+    const r = st.res, enc = st.filas[0], muchos = r.envios.length > MAX_IMPORT;
+    const opt = (campo) => `<select data-campo="${campo}" aria-label="${esc(ETIQUETAS[campo])}"><option value="">(no está)</option>${enc.map((h, i) => `<option value="${i}" ${st.mapa[campo] === i ? 'selected' : ''}>${esc(h || 'Columna ' + (i + 1))}</option>`).join('')}</select>`;
+    const campos = Object.keys(CAMPOS).filter(c => !(fijo && c === 'vendedor'));
+    app.innerHTML = `<div class="phone">${cabeza}
+      <div class="nums"><div><b>${r.envios.length}</b><span class="small mute">listos</span></div><div><b class="${r.errores.length ? 'warn' : ''}">${r.errores.length}</b><span class="small mute">con errores</span></div><div><b>${r.avisos.filter(x => x.tipo !== 'junto' && x.tipo !== 'ya').length}</b><span class="small mute">para revisar</span></div></div>
+      ${muchos ? `<p class="note small">Son más de ${MAX_IMPORT}: se cargan los primeros ${MAX_IMPORT}. Después volvé a subir la misma planilla y se cargan los que faltan, sin repetir.</p>` : ''}
+      ${r.errores.length ? `<div class="card"><h2>No se van a cargar (${r.errores.length})</h2>${r.errores.slice(0, 12).map(e => `<div class="small">Fila ${e.fila}: ${esc(e.txt)}</div>`).join('')}${r.errores.length > 12 ? `<p class="small mute">Y ${r.errores.length - 12} más.</p>` : ''}<a class="btn" style="margin-top:8px" download="pedidos-con-error.csv" href="${'data:text/csv;charset=utf-8,' + encodeURIComponent('\uFEFF' + csvErrores(enc, r.errores))}">Bajar estas filas para corregirlas</a></div>` : ''}
+      ${r.avisos.length ? `<div class="card"><h2>Avisos</h2>${agruparAvisos(r.avisos).map(g => `<div class="small pk">${esc(g.txt)}${g.filas.length ? '<br><span class="mute">Fila' + (g.filas.length > 1 ? 's ' : ' ') + g.filas.slice(0, 15).join(', ') + (g.filas.length > 15 ? '…' : '') + '</span>' : ''}</div>`).join('')}</div>` : ''}
+      <div class="card"><h2>Así lo entendimos</h2>
+        ${r.envios.slice(0, 4).map(e => `<div class="pk small"><b>${esc(e.destinatario)}</b>${e.pedido ? ' · pedido ' + esc(e.pedido) : ''}<br>${esc(e.direccion)}, ${esc(e.barrio)}${e.tel ? ' · ' + esc(e.tel) : ''}${e.notas ? '<br><span class="mute">' + esc(e.notas) + '</span>' : ''}</div>`).join('') || '<p class="mute">Ningún pedido quedó listo. Revisá las columnas abajo.</p>'}</div>
+      <details class="card" ${r.envios.length ? '' : 'open'}><summary>Cambiar qué columna es cada dato</summary>
+        ${campos.map(c => `<label>${esc(ETIQUETAS[c])}${OBLIGATORIOS.includes(c) ? ' *' : ''}</label>${opt(c)}`).join('')}</details>
+      <button class="main big" id="ccrear" style="margin-top:14px" ${r.envios.length ? '' : 'disabled'}>Crear ${muchos ? 'los primeros ' + MAX_IMPORT : r.envios.length} envío${r.envios.length === 1 ? '' : 's'}</button>
+      <p class="small mute" style="margin-top:6px">Antes de crearlos los ubicamos en el mapa para ordenar las rutas. Con muchas direcciones tarda un par de minutos.</p>
+      <button id="cvolver" style="width:100%;margin-top:8px">Volver</button></div>`;
+    app.querySelectorAll('[data-campo]').forEach(sel => sel.onchange = () => { const c = sel.dataset.campo; if (sel.value === '') delete st.mapa[c]; else st.mapa[c] = +sel.value; recalcular(); sel.blur(); render(); });
+    $('cvolver').onclick = () => { st.paso = 'subir'; render(); };
+    $('ccrear').onclick = () => crearCarga(st);
+    return;
+  }
+
+  if (st.paso === 'trabajando') {
+    app.innerHTML = `<div class="phone">${cabeza}<div class="card"><h2>${esc(st.titulo || 'Trabajando…')}</h2><progress value="${st.hecho || 0}" max="${st.total || 1}" style="width:100%"></progress><p class="small mute">${esc(st.detalle || '')}</p><p class="small mute">No cierres esta página hasta que termine.</p></div></div>`;
+    return;
+  }
+
+  if (st.paso === 'listo') {
+    const creados = Object.values(todos()).filter(x => x.carga === st.carga);
+    app.innerHTML = `<div class="phone">${cabeza}<div class="card"><h2 class="ok">Listo: ${st.creados} envío${st.creados === 1 ? '' : 's'} cargado${st.creados === 1 ? '' : 's'}</h2>
+      ${st.sinUbicar ? `<p class="note small">${st.sinUbicar} no se pudieron ubicar en el mapa. Se entregan igual; en el recorrido del chofer van al final. Podés corregir la dirección desde el panel.</p>` : '<p class="small mute">Todas las direcciones quedaron ubicadas en el mapa.</p>'}
+      ${st.error ? `<p class="err small">${esc(st.error)}</p>` : ''}
+      ${st.res && st.res.errores.length ? `<p class="note small">${st.res.errores.length} fila${st.res.errores.length === 1 ? '' : 's'} de la planilla no se cargaron por errores. <a download="pedidos-con-error.csv" href="${'data:text/csv;charset=utf-8,' + encodeURIComponent('\uFEFF' + csvErrores(st.filas[0], st.res.errores))}">Bajalas, corregilas y volvé a subirlas</a>.</p>` : ''}
+      ${st.quedan ? `<p class="note small">Quedaron ${st.quedan} pedidos para una segunda tanda: volvé a subir la misma planilla.</p>` : ''}
+      <a class="btn main big" href="#imprimir/${esc(st.carga)}">Imprimir las ${st.creados} etiquetas</a>
+      <a class="btn" style="width:100%;margin-top:8px" download="links-seguimiento.csv" href="${csvLinks(creados)}">Bajar links de seguimiento para tus clientes</a>
+      <button id="cotra" style="width:100%;margin-top:8px">Cargar más pedidos</button></div></div>`;
+    $('cotra').onclick = () => { vistaCargar.st = { paso: 'subir', vendedor: st.vendedor }; render(); };
+  }
+}
+async function crearCarga(st) {
+  const envios = st.res.envios.slice(0, MAX_IMPORT);
+  Object.assign(st, { paso: 'trabajando', titulo: 'Ubicando direcciones en el mapa', hecho: 0, total: envios.length, detalle: '' }); render();
+  const cs = await geocodificar(envios, { avance: (a, b, f) => { st.hecho = f === 'georef' ? a : envios.length - b + a; st.detalle = f === 'georef' ? 'Servicio oficial de direcciones' : 'Buscando las que faltan: ' + a + ' de ' + b; render(); } }).catch(() => envios.map(() => null));
+  const carga = 'C' + Date.now().toString(36).toUpperCase();
+  const lista = [];
+  Object.assign(st, { titulo: 'Generando códigos y etiquetas', hecho: 0, total: envios.length, detalle: '' }); render();
+  for (let i = 0; i < envios.length; i += 25) {
+    lista.push(...await Promise.all(envios.slice(i, i + 25).map((e0, k) => {
+      const e = { ...e0 }, c = cs[i + k];
+      if (c) Object.assign(e, { lat: c.lat, lng: c.lng, geo: c.fuente });
+      return armarPaquete(e, { carga, zona: e.zona || zonaDe(e.barrio) }).then(x => { if (e.pedido) x.guarda = guardaId(e.vendedor, e.pedido); return x; });
+    })));
+    st.hecho = lista.length; render();
+  }
+  Object.assign(st, { titulo: 'Creando los envíos', hecho: 0, total: lista.length, detalle: '' }); render();
+  let creados = 0, error = '';
+  try { await api.crearEnvios(lista, (a) => { creados = a; st.hecho = a; st.detalle = a + ' de ' + lista.length; render(); }); }
+  catch (e) { error = 'Se cortó en ' + creados + ' de ' + lista.length + ': ' + (e.message || e) + '. Los que faltan no se crearon; volvé a subir la planilla y se saltean los ya cargados.'; }
+  lista.slice(0, creados).forEach(x => { sueltos[x.paquete.id] = x.paquete; });
+  Object.assign(st, { paso: 'listo', carga, creados, quedan: Math.max(0, st.res.envios.length - envios.length), sinUbicar: lista.slice(0, creados).filter(x => x.paquete.lat == null).length, error });
+  render();
+}
+
+// ---------- repartir entre choferes ----------
+function vistaRutas(app) {
+  const st = vistaRutas.st || (vistaRutas.st = { elegidos: [] });
+  const choferes = usuarios.filter(u => u.rol === 'chofer' || u.rol === 'admin').map(u => ({ email: u.id, nombre: u.nombre }));
+  const pend = Object.values(paq).filter(x => !x.retirado && !x.entregado && !x.devolucion);
+  const con = pend.filter(x => x.lat != null), sin = pend.filter(x => x.lat == null);
+  const asign = pend.filter(x => x.asignado).length;
+  const elegidos = choferes.filter(c => st.elegidos.includes(c.email));
+  const grupos = elegidos.length ? repartir(con, elegidos.length) : [];
+  const resumen = g => { const b = {}; g.forEach(x => { b[x.barrio] = (b[x.barrio] || 0) + 1; }); return Object.entries(b).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => k + ' ' + v).join(', '); };
+  app.innerHTML = `<div class="phone"><h1>Repartir entre choferes</h1>
+    <p class="mute">${pend.length} sin retirar · ${con.length} ubicados en el mapa${sin.length ? ' · ' + sin.length + ' sin ubicar' : ''}${asign ? ' · ' + asign + ' ya asignados' : ''}</p>
+    <div class="card"><h2>¿Quiénes salen?</h2>
+      ${choferes.map(c => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px;min-height:44px;margin:0"><input type="checkbox" data-ch="${esc(c.email)}" ${st.elegidos.includes(c.email) ? 'checked' : ''} style="width:auto;min-height:0">${esc(c.nombre)}</label>`).join('') || '<p class="mute">No hay choferes cargados. Agregalos en Usuarios.</p>'}</div>
+    ${grupos.length ? `<div class="card"><h2>Propuesta por zonas</h2>
+      ${grupos.map((g, i) => `<div class="pk"><b>${esc(elegidos[i].nombre)}</b>: ${g.length} paquete${g.length === 1 ? '' : 's'} · unos ${Math.round(largo(null, ordenarRecorrido(g)))} km<br><span class="small mute">${esc(resumen(g))}</span></div>`).join('')}
+      ${sin.length ? `<p class="small note">${sin.length} sin ubicar quedan sin asignar: el primero que los escanee se los lleva.</p>` : ''}
+      <button class="main big" id="rasig">Asignar</button></div>` : ''}
+    ${asign ? '<button id="rquitar" style="width:100%;margin-top:10px">Quitar todas las asignaciones</button>' : ''}
+    <p id="rmsg2" class="small ok" style="margin-top:8px">${esc(st.msg || '')}</p>
+    <p class="small mute">La asignación es una guía: cualquier chofer puede igual retirar y entregar cualquier paquete escaneándolo.</p></div>`;
+  app.querySelectorAll('[data-ch]').forEach(c => c.onchange = () => { const e = c.dataset.ch; st.elegidos = c.checked ? [...st.elegidos, e] : st.elegidos.filter(x => x !== e); st.msg = ''; render(); });
+  const ba = $('rasig'); if (ba) ba.onclick = async () => {
+    ba.disabled = true;
+    const cambios = [];
+    grupos.forEach((g, i) => g.forEach(x => cambios.push([x.id, { asignado: { email: elegidos[i].email, nombre: elegidos[i].nombre } }])));
+    try { await api.asignar(cambios); st.msg = 'Asignados ' + cambios.length + ' paquetes. Cada chofer los ve en Mi ruta.'; } catch (e) { st.msg = 'No se pudo asignar: ' + (e.message || e); }
+    render();
+  };
+  const bq = $('rquitar'); if (bq) bq.onclick = async () => { bq.disabled = true; try { await api.asignar(pend.filter(x => x.asignado).map(x => [x.id, { asignado: null }])); st.msg = 'Asignaciones quitadas.'; } catch {} render(); };
+}
+
+// ---------- página pública de seguimiento ----------
+const cargarCSS = href => { if (document.querySelector('link[href="' + href + '"]')) return; const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); };
+const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet';
+const hm = t => new Date(t).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const diaHora = t => new Date(t).toLocaleString('es-AR', { weekday: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function calcularSeguimiento(sg, rec, miHash, ahora = Date.now()) {
+  const h = sg.hitos || {};
+  let paso = 0, titulo = 'Preparando tu envío', detalle = sg.vendedor + ' lo está preparando. El chofer te escribe por WhatsApp cuando lo retire.';
+  let antes = null, ventana = null;
+  const it = h.intento;
+  const pend = rec && miHash ? (rec.orden || []).filter(x => !(rec.hechos || []).includes(x)) : [];
+  const i = miHash ? pend.indexOf(miHash) : -1;
+  if (h.retirado && !h.entregado && i >= 0) antes = i;
+  // Hoy se reintenta si el chofer armó un recorrido nuevo después del intento fallido y este envío está en él.
+  const reintentoHoy = !!(it && rec && rec.t > it.t && antes != null);
+  if (h.retirado) { paso = 1; titulo = 'En camino'; detalle = (sg.chofer ? sg.chofer + ' lo tiene' : 'Lo tiene el chofer') + ' y lo lleva hoy o el próximo día hábil.'; }
+  if (h.deposito && !h.entregado) { titulo = 'En nuestro depósito'; detalle = 'Sale en el próximo recorrido. Te avisamos por WhatsApp.'; antes = null; }
+  if (antes != null && !h.deposito) {
+    titulo = reintentoHoy ? 'Hoy lo volvemos a intentar' : 'En camino';
+    detalle = antes === 0 ? 'Sos la próxima entrega.' : 'Hay ' + antes + ' entrega' + (antes === 1 ? '' : 's') + ' antes de la tuya.';
+    if (antes > 0) {
+      const n = (rec.hechos || []).length, ritmo = n >= 2 ? Math.min(25, Math.max(6, (ahora - rec.t) / 60000 / n)) : 12;
+      const centro = ahora + ritmo * (antes + 0.5) * 60000, margen = Math.max(20, ritmo * antes * 0.35) * 60000;
+      ventana = { desde: centro - margen, hasta: centro + margen };
+      detalle += ' Calculamos que llega entre las ' + hm(ventana.desde) + ' y las ' + hm(ventana.hasta) + ' (es un estimado).';
+    }
+  }
+  if (h.respuesta === 'manana' && !h.entregado && !reintentoHoy) detalle += ' Le avisaste al chofer que preferís recibirlo mañana.';
+  const llegandoVigente = h.llegando && ahora - h.llegando < 40 * 60000 && (!it || h.llegando > it.t);
+  if (llegandoVigente && !h.entregado) { paso = 2; titulo = 'Está llegando'; detalle = (sg.chofer || 'El chofer') + ' está a pocas cuadras.'; }
+  if (it && !h.entregado && !reintentoHoy && !llegandoVigente) { titulo = 'No pudimos entregarlo'; detalle = 'Pasamos el ' + diaHora(it.t) + ': ' + String(it.motivo).toLowerCase() + '. ' + (h.devolucion ? '' : 'Lo volvemos a intentar el próximo día hábil. Si querés coordinar un horario o que lo reciba otra persona, escribinos abajo.'); antes = null; ventana = null; }
+  if (h.devolucion && !h.entregado && !reintentoHoy) { titulo = 'Vuelve a ' + sg.vendedor; detalle = (it ? 'No pudimos entregarlo. ' : '') + 'Escribinos abajo o comunicate con ' + sg.vendedor + ' para coordinar.'; }
+  if (h.devuelto && !h.entregado) { titulo = 'Lo devolvimos a ' + sg.vendedor; detalle = 'Comunicate con ' + sg.vendedor + ' para coordinar un nuevo envío.'; }
+  if (h.entregado) { paso = 3; titulo = 'Entregado'; detalle = 'Lo entregamos el ' + diaHora(h.entregado) + '.'; antes = null; ventana = null; }
+  const v = sg.vivo, fresco = !!(v && ahora - v.t < 15 * 60000);
+  const verMapa = !!(fresco && h.retirado && !h.entregado && !h.devuelto && titulo !== 'No pudimos entregarlo');
+  const distancia = verMapa && sg.destino ? km(v, sg.destino) * 1.3 : null;
+  return { paso, titulo, detalle, antes, ventana, verMapa, distancia, fresco };
+}
+function vistaSeguir(app, tok) {
+  const V = vistaSeguir;
+  if (V.tok !== tok || !V.vivo) {
+    if (V.off) V.off();
+    const viejo = $('seg-raiz'); if (viejo) viejo.remove();
+    Object.assign(V, { tok, vivo: true, sg: undefined, rec: null, msgs: [], hash: '', mapa: null, marcas: {}, recId: '' });
+    const offs = [];
+    hashTok(tok).then(h => { V.hash = h; pintarSeguir(); });
+    offs.push(api.escucharSeg(tok, d => {
+      V.sg = d; pintarSeguir();
+      if (d && d.rec && d.rec !== V.recId) {
+        if (V.offRec) V.offRec();
+        V.recId = d.rec; V.offRec = api.escucharRecorrido(d.rec, r => { V.rec = r; pintarSeguir(); }, () => {});
+      }
+    }, () => { V.sg = null; pintarSeguir(); }));
+    offs.push(api.escucharMensajes(tok, l => { V.msgs = l; pintarMsgs(); }, () => {}));
+    V.off = () => { offs.forEach(f => { try { f(); } catch {} }); if (V.offRec) V.offRec(); V.offRec = null; clearInterval(V.timer); V.vivo = false; V.tok = ''; V.mapa = null; };
+    V.timer = setInterval(() => { if (ruta().v === 'seguir') pintarSeguir(); }, 60000);
+  }
+  if (!$('seg-raiz')) {
+    app.innerHTML = `<div class="phone" id="seg-raiz"><p class="small mute">${esc(NEGOCIO)}</p><div id="sest"><p class="mute">Buscando tu envío…</p></div>
+      <div id="smapa" class="card" hidden style="padding:0;overflow:hidden"><div id="smapa-in" style="height:260px"></div><p id="smapa-txt" class="small mute" style="padding:8px 12px;margin:0"></p></div>
+      <div id="schat"></div></div>`;
+  }
+  pintarSeguir();
+}
+function pintarSeguir() {
+  const V = vistaSeguir, el = $('sest'); if (!el) return;
+  if (V.sg === undefined) return;
+  if (V.sg === null) { el.innerHTML = '<div class="card"><h1>No encontramos este envío</h1><p class="mute">Revisá que el link esté completo o pedíselo de nuevo a quien te vendió.</p></div>'; $('schat').innerHTML = ''; return; }
+  const sg = V.sg, c = calcularSeguimiento(sg, V.rec, V.hash);
+  const pasos = ['Preparado', 'En camino', 'Llegando', 'Entregado'];
+  el.innerHTML = `<h1>Hola ${esc(sg.nombre)}</h1><p class="mute">Tu envío de ${esc(sg.vendedor)} · ${esc(sg.codigo)}</p>
+    <div class="card"><h2>${esc(c.titulo)}</h2><p>${esc(c.detalle)}</p>
+      <ol class="pasos">${pasos.map((t, i) => `<li class="${i <= c.paso ? 'on' : ''}">${t}</li>`).join('')}</ol></div>`;
+  const m = $('smapa');
+  if (c.verMapa) {
+    m.hidden = false;
+    const min = Math.max(0, Math.round((Date.now() - sg.vivo.t) / 60000));
+    $('smapa-txt').textContent = (sg.chofer || 'El chofer') + (c.distancia != null ? ' está a unos ' + c.distancia.toFixed(1).replace('.', ',') + ' km' : '') + ' · ubicación ' + (min < 1 ? 'de recién' : 'de hace ' + min + ' min') + '.';
+    dibujarMapa(sg, sg.vivo);
+  } else { m.hidden = true; }
+  pintarMsgs();
+}
+async function dibujarMapa(sg, ub) {
+  const V = vistaSeguir;
+  cargarCSS(LEAFLET + '.css');
+  try { await cargarScript(LEAFLET + '.js', 'L'); } catch { $('smapa-txt').textContent += ' No se pudo cargar el mapa.'; return; }
+  const L = window.L, cont = $('smapa-in'); if (!L || !cont) return;
+  if (!V.mapa || V.mapa._contenedor !== cont) {
+    V.mapa = L.map(cont, { zoomControl: true, attributionControl: true }); V.mapa._contenedor = cont; V.marcas = {};
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(V.mapa);
+  }
+  const pts = [];
+  const marca = (k, p, txt, color) => {
+    const etq = document.createElement('span'); etq.textContent = txt;
+    if (!V.marcas[k]) V.marcas[k] = L.circleMarker([+p.lat, +p.lng], { radius: 10, color: '#111', weight: 2, fillColor: color, fillOpacity: 1 }).addTo(V.mapa).bindTooltip(etq, { permanent: true, direction: 'top', offset: [0, -8] });
+    else V.marcas[k].setLatLng([+p.lat, +p.lng]);
+    pts.push([+p.lat, +p.lng]);
+  };
+  if (sg.destino) marca('d', sg.destino, 'Tu casa', '#ffffff');
+  marca('c', ub, sg.chofer || 'Chofer', '#ff4f00');
+  if (pts.length > 1) V.mapa.fitBounds(pts, { padding: [40, 40], maxZoom: 16 }); else V.mapa.setView(pts[0], 15);
+}
+function pintarMsgs() {
+  const V = vistaSeguir, el = $('schat'); if (!el || !V.sg) return;
+  const fin = V.sg.hitos && (V.sg.hitos.entregado || V.sg.hitos.devuelto);
+  const escribiendo = document.activeElement && document.activeElement.id === 'stxt';
+  if (escribiendo && el.querySelector('#stxt')) { const lst = el.querySelector('.lista'); if (lst) lst.innerHTML = burbujas(V.msgs); return; }
+  el.innerHTML = `<div class="card"><h2>Mensajes con ${esc(V.sg.chofer || 'el chofer')}</h2>
+    <div class="lista">${burbujas(V.msgs)}</div>
+    ${fin ? '<p class="small mute">El envío ya terminó.</p>' : `<div class="row" style="margin-top:8px">${[RAPIDAS.hoy, RAPIDAS.manana, 'Estoy en casa', 'Llamame al llegar', 'Dejalo con el encargado'].map(t => `<button type="button" data-rap="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    <form id="sform" class="row" style="margin-top:8px;flex-wrap:nowrap"><input id="stxt" maxlength="300" placeholder="Escribile al chofer" autocomplete="off" aria-label="Mensaje al chofer"><button type="submit" class="main">Enviar</button></form>
+    <p id="sm" class="small mute" style="margin-top:6px">${V.sg.hitos && V.sg.hitos.retirado ? 'Le llega al chofer cuando abre la app. Si es urgente, respondé su WhatsApp.' : 'Lo va a ver el chofer cuando retire tu envío.'}</p>`}</div>`;
+  const mandar = async txt => {
+    txt = String(txt || '').trim().slice(0, 300); if (!txt) return;
+    try { await mandarMensaje(V.tok, 'cliente', txt, V.sg.nombre, V.msgs); const i = $('stxt'); if (i) i.value = ''; }
+    catch { const s = $('sm'); if (s) { s.className = 'small err'; s.textContent = 'No se pudo enviar. Revisá la conexión y probá de nuevo.'; } }
+  };
+  el.querySelectorAll('[data-rap]').forEach(b => b.onclick = () => mandar(b.dataset.rap));
+  const f = $('sform'); if (f) f.onsubmit = ev => { ev.preventDefault(); mandar($('stxt').value); };
+}
+const burbujas = l => l.length ? l.map(m => `<div class="burbuja ${m.de === 'cliente' ? 'yo' : 'ella'}"><span class="small mute">${m.de === 'cliente' ? 'Vos' : esc(m.quien || 'Chofer')} · ${esc(horaMsg(tsMs(m.t)))}</span><br>${esc(m.txt)}</div>`).join('') : '<p class="small mute">Si pasa algo (no vas a estar, cambió el horario, el timbre no anda) avisale acá.</p>';
 
 function vistaUsuarios(app) {
   const orden = { admin: 0, chofer: 1, vendedor: 2 };

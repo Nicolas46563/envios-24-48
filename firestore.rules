@@ -19,11 +19,75 @@ service cloud.firestore {
       allow write: if esAdmin();
     }
 
+    // Un vendedor solo crea envíos a su nombre y sin retirar, y solo borra los que nadie retiró.
+    function nuevoDeVendedor() {
+      return esVendedorDe(request.resource.data.vendedor) && request.resource.data.retirado == null && request.resource.data.entregado == null;
+    }
     match /paquetes/{id} {
       allow read: if esAdmin() || esChofer() || esVendedorDe(resource.data.vendedor);
-      allow create, delete: if esAdmin();
+      allow create: if esAdmin() || nuevoDeVendedor();
+      allow delete: if esAdmin() || (esVendedorDe(resource.data.vendedor) && resource.data.retirado == null);
       allow update: if esAdmin() || (esChofer() && request.resource.data.diff(resource.data).affectedKeys()
                          .hasOnly(['retirado', 'entregado', 'llegando', 'confirmacion', 'pases', 'intentos', 'devolucion']));
+    }
+
+    // Página pública de seguimiento: se lee solo sabiendo el token (no se pueden listar).
+    function segInicialValido() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['codigo', 'vendedor', 'nombre', 'barrio', 'creado', 'destino', 'hitos', 'chofer', 'rec'])
+        && d.hitos == {} && d.chofer == '' && d.rec == '';
+    }
+    function cambioDeChofer() {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly(['hitos', 'chofer', 'rec', 'vivo', 'destino'])
+        && (!('chofer' in d) || (d.chofer is string && d.chofer.size() <= 30))
+        && (!('rec' in d) || (d.rec is string && d.rec.size() <= 40))
+        && (!('vivo' in d) || d.vivo == null || (d.vivo.lat is number && d.vivo.lng is number && d.vivo.t is number));
+    }
+    match /seguimiento/{tok} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if esAdmin() || (esVendedorDe(request.resource.data.vendedor) && segInicialValido());
+      allow update: if esAdmin() || (esChofer() && cambioDeChofer());
+      allow delete: if esAdmin() || (esVendedorDe(resource.data.vendedor) && resource.data.hitos.get('retirado', null) == null);
+
+      // Mensajes con número fijo: c0..c29 del cliente y r0..r99 del chofer. Crear uno que ya existe no se permite,
+      // así hay un tope por envío. Cuando el envío terminó, no se aceptan más.
+      function mensajeValido(de) {
+        let x = request.resource.data;
+        return x.keys().hasOnly(['de', 'txt', 't', 'quien']) && x.de == de && x.txt is string
+          && x.txt.size() > 0 && x.txt.size() <= 300 && x.t == request.time
+          && (!('quien' in x) || (x.quien is string && x.quien.size() <= 30));
+      }
+      function abierto() {
+        let s = get(/databases/$(database)/documents/seguimiento/$(tok)).data;
+        return s.hitos.get('entregado', null) == null && s.hitos.get('devuelto', null) == null;
+      }
+      match /mensajes/{m} {
+        allow read: if true;
+        allow create: if exists(/databases/$(database)/documents/seguimiento/$(tok)) && abierto()
+          && ((m.matches('^c([0-9]|[12][0-9])$') && mensajeValido('cliente'))
+              || ((esAdmin() || esChofer()) && m.matches('^r[0-9]{1,2}$') && mensajeValido('chofer')));
+      }
+    }
+
+    // Recorrido del día de cada chofer: orden de paradas (solo resúmenes de tokens). Lo escribe solo su dueño.
+    match /recorridos/{rid} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if (esAdmin() || esChofer()) && request.resource.data.email == email();
+      allow update: if (esAdmin() || esChofer()) && resource.data.email == email() && request.resource.data.email == email();
+      allow delete: if esAdmin();
+    }
+
+    // Un documento por pedido de cada vendedor (id "Vendedor__1001"): evita cargar dos veces el mismo pedido.
+    function esVendedorDelId(id) { return tienePerfil() && rol() == 'vendedor' && id.split('__')[0] == get(ruta()).data.vendedor; }
+    match /pedidos/{id} {
+      allow get: if esAdmin() || esVendedorDelId(id);
+      allow list: if false;
+      allow create: if esAdmin() || (esVendedorDe(request.resource.data.vendedor) && id.split('__')[0] == request.resource.data.vendedor);
+      allow update: if false;
+      allow delete: if esAdmin();
     }
   }
 }
