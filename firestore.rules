@@ -1,0 +1,29 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // CAMBIÁ ESTE MAIL por el Gmail del dueño (todo en minúsculas).
+    function esDueno() { return logueado() && email() == 'TU_GMAIL@gmail.com'; }
+
+    function logueado() { return request.auth != null && request.auth.token.email_verified == true; }
+    function email() { return request.auth.token.email.lower(); }
+    function ruta() { return /databases/$(database)/documents/usuarios/$(email()); }
+    function tienePerfil() { return logueado() && exists(ruta()); }
+    function rol() { return get(ruta()).data.rol; }
+    function esAdmin() { return esDueno() || (tienePerfil() && rol() == 'admin'); }
+    function esChofer() { return tienePerfil() && rol() == 'chofer'; }
+    function esVendedorDe(v) { return tienePerfil() && rol() == 'vendedor' && get(ruta()).data.vendedor == v; }
+
+    match /usuarios/{id} {
+      allow read: if esAdmin() || (logueado() && id == email());
+      allow write: if esAdmin();
+    }
+
+    match /paquetes/{id} {
+      allow read: if esAdmin() || esChofer() || esVendedorDe(resource.data.vendedor);
+      allow create, delete: if esAdmin();
+      allow update: if esAdmin() || (esChofer() && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['retirado', 'entregado', 'llegando', 'confirmacion', 'pases']));
+    }
+  }
+}
