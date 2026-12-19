@@ -1,13 +1,17 @@
-// 1) Pegá acá la configuración de tu app web de Firebase
-//    (Consola de Firebase > Configuración del proyecto > Tus apps > Configuración del SDK).
-export const firebaseConfig = {
+// 1) Configuración de Firebase.
+//    En la consola de Firebase: Configuración del proyecto > Tus apps > envios-web > Configuración del SDK (opción "Config").
+//    Copiá el bloque que empieza con "const firebaseConfig = {" y reemplazá con él las líneas marcadas abajo.
+// ↓↓↓ reemplazar desde acá
+const firebaseConfig = {
   apiKey: "PEGAR_ACA",
-  authDomain: "PEGAR_ACA",
-  projectId: "PEGAR_ACA",
-  storageBucket: "PEGAR_ACA",
-  messagingSenderId: "PEGAR_ACA",
+  authDomain: "envios-24-48.firebaseapp.com",
+  projectId: "envios-24-48",
+  storageBucket: "envios-24-48.firebasestorage.app",
+  messagingSenderId: "820786160593",
   appId: "PEGAR_ACA"
 };
+// ↑↑↑ hasta acá
+export { firebaseConfig };
 
 // 2) Datos del negocio que se ven en la web y en los mensajes de WhatsApp.
 export const NEGOCIO = "Envíos 24/48 h";
