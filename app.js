@@ -160,7 +160,26 @@ const claveRem = v => 'rem:' + String(v || '').trim().toLowerCase();
 export function remGuardado(v) { try { const r = JSON.parse(localStorage.getItem(claveRem(v)) || 'null'); return r && (r.dir || r.tel) ? { dir: String(r.dir || ''), tel: String(r.tel || '') } : null; } catch { return null; } }
 function remRecordar(v, r) { try { if (v && r && (r.dir || r.tel)) localStorage.setItem(claveRem(v), JSON.stringify({ dir: r.dir || '', tel: r.tel || '' })); } catch {} }
 // CABA o provincia de Buenos Aires, para que se lea en la etiqueta aunque el barrio no lo diga.
-const regionDe = p => /^caba/i.test(p.zona || '') ? 'CABA' : /^gba/i.test(p.zona || '') ? 'GBA, Prov. de Buenos Aires' : (esCaba(p.barrio) ? 'CABA' : 'GBA, Prov. de Buenos Aires');
+// Primero manda el código postal (C = CABA, B o 1500+ = provincia); si no hay, el barrio.
+const GBA = 'GBA, Prov. de Buenos Aires';
+export function regionDe(p) {
+  const cp = String(p.cp || '').trim().toUpperCase();
+  if (/^C/.test(cp)) return 'CABA';
+  if (/^B/.test(cp)) return GBA;
+  const n = parseInt(cp.replace(/\D/g, ''), 10);
+  if (n >= 1000 && n < 1500) return 'CABA';
+  if (n >= 1500 && n < 2000) return GBA;
+  return p.barrio && esCaba(p.barrio) ? 'CABA' : GBA;
+}
+// Teléfono legible en papel: 11 4088-3819 o 221 555-1234. Si no lo reconoce, lo deja como vino.
+export function telVer(t) {
+  const crudo = String(t || '').trim(); let d = crudo.replace(/\D/g, '');
+  if (d.startsWith('54') && d.length >= 12) d = d.slice(2);
+  if (d.startsWith('9') && d.length === 11) d = d.slice(1);
+  if (d.startsWith('0')) d = d.slice(1);
+  if (d.length !== 10) return crudo;
+  return d.startsWith('11') ? d.slice(0, 2) + ' ' + d.slice(2, 6) + '-' + d.slice(6) : d.slice(0, 3) + ' ' + d.slice(3, 6) + '-' + d.slice(6);
+}
 const remDe = p => (p.remitente && (p.remitente.dir || p.remitente.tel)) ? p.remitente : null;
 
 // ---------- estado de rol y lote ----------
@@ -922,9 +941,9 @@ function etiquetaHTML(p) {
     <div class="hd"><span>${esc(NEGOCIO.toUpperCase())}</span><span class="zn">${esc(p.zona || '')}</span></div>
     <div class="cod">${esc(p.codigo)}</div>
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}${p.cp ? ' · CP ' + esc(p.cp) : ''}</div><div class="reg">${esc(regionDe(p))}</div>
-      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(p.tel)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
+      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(telVer(p.tel))}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
     <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
-    <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(remDe(p).tel) : ''}</div>
+    <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(telVer(remDe(p).tel)) : ''}</div>
     <div class="ft"><b>Chofer</b> · Escaneá el QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
   </div>`;
 }
@@ -938,6 +957,7 @@ function vistaEtiqueta(app, id) {
       <p class="small mute">Van impresos, por si el chofer se queda sin batería o sin señal.</p>
       <label for="ctel">Teléfono del destinatario</label><input id="ctel" inputmode="tel" autocomplete="off" value="${esc(p.tel || '')}">
       <label for="ccpe">Código postal del destinatario</label><input id="ccpe" autocomplete="off" value="${esc(p.cp || '')}">
+      <label for="czona">Zona</label><select id="czona">${['CABA · 24 h', 'GBA · 48 h'].map(z => `<option ${p.zona === z ? 'selected' : ''}>${z}</option>`).join('')}</select>
       <label for="crdir">Dirección del vendedor para devolver</label><input id="crdir" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).dir || '')}">
       <label for="crtel">Teléfono del vendedor</label><input id="crtel" inputmode="tel" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).tel || '')}">
       <button type="submit" style="margin-top:10px;width:100%">Guardar en la etiqueta</button><p id="cmsg" class="small" style="margin-top:6px"></p></form>` : ''}
@@ -948,6 +968,7 @@ function vistaEtiqueta(app, id) {
     const v = s => $(s).value.trim(), d = {}, rem = { dir: v('crdir'), tel: v('crtel') };
     if (v('ctel') !== (p.tel || '')) d.tel = v('ctel');
     if (v('ccpe').toUpperCase() !== (p.cp || '')) d.cp = v('ccpe').toUpperCase();
+    if (v('czona') && v('czona') !== (p.zona || '')) d.zona = v('czona');
     if (rem.dir !== ((remDe(p) || {}).dir || '') || rem.tel !== ((remDe(p) || {}).tel || '')) { d.remitente = (rem.dir || rem.tel) ? rem : null; remRecordar(p.vendedor, rem); }
     const bt = fc.querySelector('button'); bt.disabled = true;
     try { if (Object.keys(d).length) { await api.actualizar(p.id, d); Object.assign(p, d); } $('cmsg').className = 'small ok'; $('cmsg').textContent = 'Guardado. Ya podés imprimir.'; render(); }
