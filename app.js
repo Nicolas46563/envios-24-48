@@ -148,12 +148,18 @@ async function armarPaquete(e, extra) {
   armarPaquete.usados.add(id);
   const t = Date.now();
   const p = { id, codigo: id, destinatario: e.destinatario, direccion: e.direccion, entre: e.entre || '', barrio: e.barrio, tel: e.tel || '', vendedor: e.vendedor,
-    bultos: e.bultos || 1, zona: e.zona || '', notas: e.notas || '', pedido: e.pedido || '', creado: t, dia: diaDe(t), retirado: null, entregado: null, llegando: null,
+    bultos: e.bultos || 1, zona: e.zona || '', notas: e.notas || '', pedido: e.pedido || '', remitente: e.remitente || remGuardado(e.vendedor) || null, creado: t, dia: diaDe(t), retirado: null, entregado: null, llegando: null,
     confirmacion: null, pases: [], seg: nuevoToken(), lat: null, lng: null, geo: null, carga: '', ...(extra || {}) };
   if (e.lat != null) { p.lat = e.lat; p.lng = e.lng; p.geo = e.geo || null; }
   return { paquete: p, seguimiento: segInicial(p) };
 }
 armarPaquete.usados = new Set();
+
+// Datos de devolución de cada vendedor: van impresos en la etiqueta y este equipo los recuerda por vendedor.
+const claveRem = v => 'rem:' + String(v || '').trim().toLowerCase();
+export function remGuardado(v) { try { const r = JSON.parse(localStorage.getItem(claveRem(v)) || 'null'); return r && (r.dir || r.tel) ? { dir: String(r.dir || ''), tel: String(r.tel || '') } : null; } catch { return null; } }
+function remRecordar(v, r) { try { if (v && r && (r.dir || r.tel)) localStorage.setItem(claveRem(v), JSON.stringify({ dir: r.dir || '', tel: r.tel || '' })); } catch {} }
+const remDe = p => (p.remitente && (p.remitente.dir || p.remitente.tel)) ? p.remitente : null;
 
 // ---------- estado de rol y lote ----------
 const rol = () => perfil && perfil.rol;
@@ -853,6 +859,11 @@ function vistaPanel(app) {
           <div style="flex:1 1 80px"><label for="nbul">Bultos</label><input id="nbul" type="number" min="1" max="20" value="1"></div>
           <div style="flex:1 1 120px"><label for="nzona">Zona</label><select id="nzona"><option>CABA · 24 h</option><option>GBA · 48 h</option></select></div>
         </div>
+        <p class="small mute" style="margin:12px 0 0">Si no se puede entregar, devolver a (va impreso en la etiqueta):</p>
+        <div class="row" style="align-items:end">
+          <div style="flex:2 1 160px"><label for="nrdir">Dirección del vendedor</label><input id="nrdir" autocomplete="off" value="${esc((remGuardado(vistaPanel.ultVend) || {}).dir || '')}"></div>
+          <div style="flex:1 1 120px"><label for="nrtel">Teléfono del vendedor</label><input id="nrtel" inputmode="tel" autocomplete="off" value="${esc((remGuardado(vistaPanel.ultVend) || {}).tel || '')}"></div>
+        </div>
         <button class="main" type="submit" style="margin-top:12px;width:100%">Crear paquete y ver etiqueta</button>
         <p id="nmsg" class="small err" style="margin-top:8px"></p>
       </form>
@@ -869,11 +880,14 @@ function vistaPanel(app) {
     borrarPend = null; b.disabled = true;
     try { await api.borrarPaquete(id); } catch { b.disabled = false; }
   });
+  const nven = $('nven'); if (nven) nven.onchange = () => { const r = remGuardado(nven.value); if (r) { $('nrdir').value = r.dir; $('nrtel').value = r.tel; } };
   $('fnuevo').onsubmit = async ev => {
     ev.preventDefault();
     const bt = ev.target.querySelector('button[type=submit]'); bt.disabled = true; bt.textContent = 'Ubicando la dirección…';
     const v = s => $(s).value.trim();
     const e = { destinatario: v('nd'), direccion: v('ndir'), entre: v('nentre'), barrio: v('nbar'), tel: v('ntel'), vendedor: v('nven'), bultos: Math.max(1, parseInt(v('nbul'), 10) || 1), zona: v('nzona') };
+    const rem = { dir: v('nrdir'), tel: v('nrtel') };
+    if (rem.dir || rem.tel) { e.remitente = rem; remRecordar(e.vendedor, rem); }
     vistaPanel.ultVend = e.vendedor;
     try {
       const [c] = await geocodificar([e]).catch(() => [null]);
@@ -902,9 +916,10 @@ function etiquetaHTML(p) {
     <div class="hd"><span>${esc(NEGOCIO.toUpperCase())}</span><span class="zn">${esc(p.zona || '')}</span></div>
     <div class="cod">${esc(p.codigo)}</div>
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}</div>
-      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
+      ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(p.tel)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
     <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
-    <div class="ft"><b>Chofer</b><br>Escaneá este QR con la cámara al retirar y al entregar, y tocá el botón. La primera vez entrás con tu cuenta de Google; si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}.</div>
+    <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(remDe(p).tel) : ''}</div>
+    <div class="ft"><b>Chofer</b> · Escaneá el QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
   </div>`;
 }
 function vistaEtiqueta(app, id) {
@@ -913,8 +928,23 @@ function vistaEtiqueta(app, id) {
   hojaA4(false);
   app.innerHTML = `<div class="row noprint" style="justify-content:center;margin-bottom:12px"><button class="main" id="imp">Imprimir</button><a class="btn" href="${esAdmin() ? '#panel' : '#inicio'}">Volver</a></div>${etiquetaHTML(p)}
     ${p.lat == null && !p.retirado ? '<p class="note small noprint" style="max-width:100mm;margin:0 auto 10px">No pudimos ubicar esta dirección en el mapa. Se entrega igual, pero en el recorrido va al final. Si está mal escrita, corregila antes de imprimir.</p>' : ''}
+    ${esAdmin() && !p.entregado ? `<form class="card noprint" id="fcomp" style="max-width:100mm;margin:0 auto 10px"><h2>Datos para el chofer sin web</h2>
+      <p class="small mute">Van impresos, por si el chofer se queda sin batería o sin señal.</p>
+      <label for="ctel">Teléfono del destinatario</label><input id="ctel" inputmode="tel" autocomplete="off" value="${esc(p.tel || '')}">
+      <label for="crdir">Dirección del vendedor para devolver</label><input id="crdir" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).dir || '')}">
+      <label for="crtel">Teléfono del vendedor</label><input id="crtel" inputmode="tel" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).tel || '')}">
+      <button type="submit" style="margin-top:10px;width:100%">Guardar en la etiqueta</button><p id="cmsg" class="small" style="margin-top:6px"></p></form>` : ''}
     <p class="small mute noprint" style="text-align:center">Tamaño 10 × 15 cm. En la ventana de impresión elegí la impresora de etiquetas y escala 100%.</p>`;
   $('imp').onclick = () => window.print();
+  const fc = $('fcomp'); if (fc) fc.onsubmit = async ev => {
+    ev.preventDefault();
+    const v = s => $(s).value.trim(), d = {}, rem = { dir: v('crdir'), tel: v('crtel') };
+    if (v('ctel') !== (p.tel || '')) d.tel = v('ctel');
+    if (rem.dir !== ((remDe(p) || {}).dir || '') || rem.tel !== ((remDe(p) || {}).tel || '')) { d.remitente = (rem.dir || rem.tel) ? rem : null; remRecordar(p.vendedor, rem); }
+    const bt = fc.querySelector('button'); bt.disabled = true;
+    try { if (Object.keys(d).length) { await api.actualizar(p.id, d); Object.assign(p, d); } $('cmsg').className = 'small ok'; $('cmsg').textContent = 'Guardado. Ya podés imprimir.'; render(); }
+    catch (e) { bt.disabled = false; $('cmsg').className = 'small err'; $('cmsg').textContent = 'No se pudo guardar: ' + (e.message || e); }
+  };
   if (!window.qrcode) cargarQRGen().then(render).catch(() => {});
 }
 function vistaImprimir(app, carga) {
