@@ -48,7 +48,7 @@ Estos valores no son secretos: identifican el proyecto. Lo que protege los datos
 3. En **Usuarios**, agregá a cada persona con su Gmail:
    - **Chofer**: escanea, retira, entrega, pasa paquetes.
    - **Vendedor**: ve solo sus envíos. El nombre del vendedor tiene que ser igual al que ponés en los paquetes.
-   - **Administrador**: todo (por ejemplo Agus).
+   - **Administrador**: todo (por ejemplo quien colabora con la logística).
 
 ## 7. En el celular del chofer
 

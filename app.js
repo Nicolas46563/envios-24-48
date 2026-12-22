@@ -272,7 +272,7 @@ function login(app) {
 function sinPerfil(app) {
   app.innerHTML = `<div class="phone"><h1>Falta tu acceso</h1>
     ${error ? `<p class="err">${esc(error)}</p>` : ''}
-    <p>Tu cuenta <b>${esc(usuario.email)}</b> todavía no está habilitada. Pedile a ${esc(CONTACTO_ACCESO)} que la agregue y volvé a abrir esta página.</p>
+    <p>Tu cuenta <b>${esc(usuario.email)}</b> todavía no está habilitada. Pedile ${esc(CONTACTO_ACCESO)} que la agregue y volvé a abrir esta página.</p>
     <div class="row" style="margin-top:12px"><button id="reint">Ya me agregaron</button><button id="out">Usar otra cuenta</button></div>
     <details class="card"><summary>Soy el dueño y es la primera vez</summary>
       <p class="small mute" style="margin-top:8px">Solo funciona con el mail que pusiste en las reglas de Firebase.</p>
@@ -904,7 +904,7 @@ function etiquetaHTML(p) {
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}</div>
       ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
     <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
-    <div class="ft"><b>Chofer</b><br>Escaneá este QR con la cámara al retirar y al entregar, y tocá el botón. La primera vez entrás con tu cuenta de Google; si no tenés acceso, pedíselo a ${esc(CONTACTO_ACCESO)}.</div>
+    <div class="ft"><b>Chofer</b><br>Escaneá este QR con la cámara al retirar y al entregar, y tocá el botón. La primera vez entrás con tu cuenta de Google; si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}.</div>
   </div>`;
 }
 function vistaEtiqueta(app, id) {

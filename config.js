@@ -16,5 +16,5 @@ export { firebaseConfig };
 
 // 2) Datos del negocio que se ven en la web y en los mensajes de WhatsApp.
 export const NEGOCIO = "Envíos 24/48 h";
-export const CONTACTO_ACCESO = "Agus";   // a quién le piden acceso los choferes
+export const CONTACTO_ACCESO = "al administrador";   // a quién le piden acceso los choferes, con su "a" o "al" adelante ("a Nico", "al administrador")
 export const DIAS_VISIBLES = 14;          // cuántos días de paquetes se cargan en la web

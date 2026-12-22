@@ -75,7 +75,7 @@ set('nd','Nicolas Sanchez'); set('ndir','Senillosa 58 3A'); set('nentre',''); se
 await document.getElementById('fnuevo').onsubmit({preventDefault(){}, target:{querySelector:()=>mk('b')}}); await tick(6);
 const id1 = Object.keys(db.paquetes)[0];
 ok(/^ENV-[A-Z0-9]{6}$/.test(id1) && h==='#etiqueta/'+id1,'crea paquete y abre etiqueta '+id1);
-ok(app._h.includes('<svg') && app._h.includes('Senillosa 58 3A') && R().includes('pedíselo a Agus'),'etiqueta con QR e instructivo');
+ok(app._h.includes('<svg') && app._h.includes('Senillosa 58 3A') && R().includes('pedíselo al administrador'),'etiqueta con QR e instructivo');
 // segundo paquete
 h='#panel'; listeners.hashchange(); await tick();
 set('nd','Diego Romero'); set('ndir','Av. Corrientes 4300'); set('nbar','Almagro'); set('ntel',''); set('nven','Vendedor 2');
