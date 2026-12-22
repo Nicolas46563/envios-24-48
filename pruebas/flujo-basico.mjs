@@ -71,12 +71,13 @@ await document.getElementById('dueno').onclick(); await login('nico@gmail.com','
 ok(R().includes('Panel') && barra._h.includes('Usuarios'),'admin ve panel');
 // crear paquete
 const set=(id,v)=>{ document.getElementById(id).value=v; };
-set('nd','Nicolas Sanchez'); set('ndir','Senillosa 58 3A'); set('nentre',''); set('nbar','Caballito'); set('ntel','11 5555 1234'); set('nven','Mate y Tea'); set('nbul','1'); set('nzona','CABA · 24 h'); set('nrdir','Senillosa 58 3A, Caballito'); set('nrtel','11 4444 0000');
+set('nd','Nicolas Sanchez'); set('ndir','Senillosa 58 3A'); set('nentre',''); set('nbar','Caballito'); set('ntel','11 5555 1234'); set('nven','Mate y Tea'); set('nbul','1'); set('nzona','CABA · 24 h'); set('nrdir','Senillosa 58 3A, Caballito'); set('nrtel','11 4444 0000'); set('ncp','c1424');
 await document.getElementById('fnuevo').onsubmit({preventDefault(){}, target:{querySelector:()=>mk('b')}}); await tick(6);
 const id1 = Object.keys(db.paquetes)[0];
 ok(/^ENV-[A-Z0-9]{6}$/.test(id1) && h==='#etiqueta/'+id1,'crea paquete y abre etiqueta '+id1);
 ok(app._h.includes('<svg') && app._h.includes('Senillosa 58 3A') && R().includes('pedíselo al administrador'),'etiqueta con QR e instructivo');
 ok(R().includes('Tel. 11 5555 1234') && R().includes('Si no se puede entregar, devolver a') && R().includes('Mate y Tea · Senillosa 58 3A, Caballito · Tel. 11 4444 0000'),'etiqueta con teléfono del destinatario y datos de devolución');
+ok(R().includes('Caballito · CP C1424') && app._h.includes('<div class="reg">CABA</div>'),'etiqueta con código postal y CABA/GBA');
 ok(db.paquetes[id1].remitente?.tel==='11 4444 0000' && JSON.parse(ls['rem:mate y tea']).dir==='Senillosa 58 3A, Caballito','remitente guardado y recordado por vendedor');
 if (process.env.ETQ_OUT) (await import('node:fs')).writeFileSync(process.env.ETQ_OUT, app._h);
 // segundo paquete

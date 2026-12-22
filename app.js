@@ -147,7 +147,7 @@ async function armarPaquete(e, extra) {
   if (!id) throw new Error('No se pudo generar un código');
   armarPaquete.usados.add(id);
   const t = Date.now();
-  const p = { id, codigo: id, destinatario: e.destinatario, direccion: e.direccion, entre: e.entre || '', barrio: e.barrio, tel: e.tel || '', vendedor: e.vendedor,
+  const p = { id, codigo: id, destinatario: e.destinatario, direccion: e.direccion, entre: e.entre || '', barrio: e.barrio, cp: e.cp || '', tel: e.tel || '', vendedor: e.vendedor,
     bultos: e.bultos || 1, zona: e.zona || '', notas: e.notas || '', pedido: e.pedido || '', remitente: e.remitente || remGuardado(e.vendedor) || null, creado: t, dia: diaDe(t), retirado: null, entregado: null, llegando: null,
     confirmacion: null, pases: [], seg: nuevoToken(), lat: null, lng: null, geo: null, carga: '', ...(extra || {}) };
   if (e.lat != null) { p.lat = e.lat; p.lng = e.lng; p.geo = e.geo || null; }
@@ -159,6 +159,8 @@ armarPaquete.usados = new Set();
 const claveRem = v => 'rem:' + String(v || '').trim().toLowerCase();
 export function remGuardado(v) { try { const r = JSON.parse(localStorage.getItem(claveRem(v)) || 'null'); return r && (r.dir || r.tel) ? { dir: String(r.dir || ''), tel: String(r.tel || '') } : null; } catch { return null; } }
 function remRecordar(v, r) { try { if (v && r && (r.dir || r.tel)) localStorage.setItem(claveRem(v), JSON.stringify({ dir: r.dir || '', tel: r.tel || '' })); } catch {} }
+// CABA o provincia de Buenos Aires, para que se lea en la etiqueta aunque el barrio no lo diga.
+const regionDe = p => /^caba/i.test(p.zona || '') ? 'CABA' : /^gba/i.test(p.zona || '') ? 'GBA, Prov. de Buenos Aires' : (esCaba(p.barrio) ? 'CABA' : 'GBA, Prov. de Buenos Aires');
 const remDe = p => (p.remitente && (p.remitente.dir || p.remitente.tel)) ? p.remitente : null;
 
 // ---------- estado de rol y lote ----------
@@ -739,6 +741,7 @@ async function vistaPaquete(app, id, directo) {
       <form id="fcor"><label for="cdir">Dirección</label><input id="cdir" value="${esc(p.direccion)}" required autocomplete="off">
         <label for="centre">Entre calles</label><input id="centre" value="${esc(p.entre || '')}" autocomplete="off">
         <label for="cbar">Barrio</label><input id="cbar" value="${esc(p.barrio)}" required autocomplete="off">
+        <label for="ccp">Código postal</label><input id="ccp" value="${esc(p.cp || '')}" autocomplete="off">
         <label for="ctel">WhatsApp del cliente</label><input id="ctel" value="${esc(p.tel || '')}" inputmode="tel" autocomplete="off">
         ${p.devolucion && !p.devolucion.hecha ? '<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:10px"><input type="checkbox" id="creint" style="width:auto;min-height:0" checked>Sacarlo de devolución y volver a intentar la entrega</label>' : ''}
         <button class="main" type="submit" style="width:100%;margin-top:10px">Guardar cambios</button><p id="cmsg2" class="small" style="margin-top:6px"></p></form></details>` : ''}
@@ -786,7 +789,7 @@ async function vistaPaquete(app, id, directo) {
   });
   const fc = $('fcor'); if (fc) fc.onsubmit = async ev => {
     ev.preventDefault();
-    const d = { direccion: $('cdir').value.trim(), entre: $('centre').value.trim(), barrio: $('cbar').value.trim(), tel: $('ctel').value.trim() };
+    const d = { direccion: $('cdir').value.trim(), entre: $('centre').value.trim(), barrio: $('cbar').value.trim(), cp: $('ccp').value.trim().toUpperCase(), tel: $('ctel').value.trim() };
     const ri = $('creint'); if (ri && ri.checked) d.devolucion = null;
     if (d.direccion !== p.direccion || d.barrio !== p.barrio) {
       $('cmsg2').className = 'small'; $('cmsg2').textContent = 'Ubicando la dirección nueva…';
@@ -852,7 +855,10 @@ function vistaPanel(app) {
         <label for="nd">Destinatario</label><input id="nd" required autocomplete="off">
         <label for="ndir">Dirección</label><input id="ndir" required autocomplete="off">
         <label for="nentre">Entre calles</label><input id="nentre" autocomplete="off">
-        <label for="nbar">Barrio</label><input id="nbar" required autocomplete="off">
+        <div class="row" style="align-items:end">
+          <div style="flex:2 1 160px"><label for="nbar">Barrio o localidad</label><input id="nbar" required autocomplete="off"></div>
+          <div style="flex:1 1 100px"><label for="ncp">Código postal</label><input id="ncp" autocomplete="off" placeholder="B1646"></div>
+        </div>
         <label for="ntel">WhatsApp del cliente</label><input id="ntel" inputmode="tel" placeholder="11 2345 6789" autocomplete="off">
         <div class="row" style="align-items:end">
           <div style="flex:2 1 160px"><label for="nven">Vendedor</label><input id="nven" required list="lvend" value="${esc(vistaPanel.ultVend || '')}" autocomplete="off"><datalist id="lvend">${vends.map(v => `<option value="${esc(v)}">`).join('')}</datalist></div>
@@ -885,7 +891,7 @@ function vistaPanel(app) {
     ev.preventDefault();
     const bt = ev.target.querySelector('button[type=submit]'); bt.disabled = true; bt.textContent = 'Ubicando la dirección…';
     const v = s => $(s).value.trim();
-    const e = { destinatario: v('nd'), direccion: v('ndir'), entre: v('nentre'), barrio: v('nbar'), tel: v('ntel'), vendedor: v('nven'), bultos: Math.max(1, parseInt(v('nbul'), 10) || 1), zona: v('nzona') };
+    const e = { destinatario: v('nd'), direccion: v('ndir'), entre: v('nentre'), barrio: v('nbar'), cp: v('ncp').toUpperCase(), tel: v('ntel'), vendedor: v('nven'), bultos: Math.max(1, parseInt(v('nbul'), 10) || 1), zona: v('nzona') };
     const rem = { dir: v('nrdir'), tel: v('nrtel') };
     if (rem.dir || rem.tel) { e.remitente = rem; remRecordar(e.vendedor, rem); }
     vistaPanel.ultVend = e.vendedor;
@@ -915,7 +921,7 @@ function etiquetaHTML(p) {
   return `<div class="etq">
     <div class="hd"><span>${esc(NEGOCIO.toUpperCase())}</span><span class="zn">${esc(p.zona || '')}</span></div>
     <div class="cod">${esc(p.codigo)}</div>
-    <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}</div>
+    <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}${p.cp ? ' · CP ' + esc(p.cp) : ''}</div><div class="reg">${esc(regionDe(p))}</div>
       ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(p.tel)}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
     <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
     <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(remDe(p).tel) : ''}</div>
@@ -931,6 +937,7 @@ function vistaEtiqueta(app, id) {
     ${esAdmin() && !p.entregado ? `<form class="card noprint" id="fcomp" style="max-width:100mm;margin:0 auto 10px"><h2>Datos para el chofer sin web</h2>
       <p class="small mute">Van impresos, por si el chofer se queda sin batería o sin señal.</p>
       <label for="ctel">Teléfono del destinatario</label><input id="ctel" inputmode="tel" autocomplete="off" value="${esc(p.tel || '')}">
+      <label for="ccpe">Código postal del destinatario</label><input id="ccpe" autocomplete="off" value="${esc(p.cp || '')}">
       <label for="crdir">Dirección del vendedor para devolver</label><input id="crdir" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).dir || '')}">
       <label for="crtel">Teléfono del vendedor</label><input id="crtel" inputmode="tel" autocomplete="off" value="${esc(((remDe(p) || remGuardado(p.vendedor)) || {}).tel || '')}">
       <button type="submit" style="margin-top:10px;width:100%">Guardar en la etiqueta</button><p id="cmsg" class="small" style="margin-top:6px"></p></form>` : ''}
@@ -940,6 +947,7 @@ function vistaEtiqueta(app, id) {
     ev.preventDefault();
     const v = s => $(s).value.trim(), d = {}, rem = { dir: v('crdir'), tel: v('crtel') };
     if (v('ctel') !== (p.tel || '')) d.tel = v('ctel');
+    if (v('ccpe').toUpperCase() !== (p.cp || '')) d.cp = v('ccpe').toUpperCase();
     if (rem.dir !== ((remDe(p) || {}).dir || '') || rem.tel !== ((remDe(p) || {}).tel || '')) { d.remitente = (rem.dir || rem.tel) ? rem : null; remRecordar(p.vendedor, rem); }
     const bt = fc.querySelector('button'); bt.disabled = true;
     try { if (Object.keys(d).length) { await api.actualizar(p.id, d); Object.assign(p, d); } $('cmsg').className = 'small ok'; $('cmsg').textContent = 'Guardado. Ya podés imprimir.'; render(); }
@@ -1023,6 +1031,7 @@ function vistaCargar(app) {
         <form id="cuno"><label for="u1">Nombre de quien recibe</label><input id="u1" required autocomplete="off">
           <label for="u2">Calle y número, piso y depto</label><input id="u2" required autocomplete="off" placeholder="Av. Rivadavia 5000 3B">
           <label for="u3">Barrio o localidad</label><input id="u3" required autocomplete="off">
+          <label for="u3cp">Código postal</label><input id="u3cp" autocomplete="off">
           <label for="u4">Entre calles</label><input id="u4" autocomplete="off">
           <label for="u5">WhatsApp</label><input id="u5" inputmode="tel" autocomplete="off" placeholder="11 2345 6789">
           <label for="u6">Indicaciones para el chofer</label><input id="u6" autocomplete="off" placeholder="Timbre roto, dejar en portería">
@@ -1052,7 +1061,7 @@ function vistaCargar(app) {
       if (!vv) { $('umsg2').textContent = 'Poné el nombre del vendedor arriba.'; return; }
       const bt = ev.target.querySelector('button'); bt.disabled = true; bt.textContent = 'Ubicando la dirección…';
       const g = id => $(id).value.trim();
-      const e = { destinatario: g('u1'), direccion: g('u2'), barrio: g('u3'), entre: g('u4'), tel: g('u5'), notas: g('u6'), pedido: g('u7').replace(/^#/, ''), vendedor: vv, bultos: 1 };
+      const e = { destinatario: g('u1'), direccion: g('u2'), barrio: g('u3'), cp: g('u3cp').toUpperCase(), entre: g('u4'), tel: g('u5'), notas: g('u6'), pedido: g('u7').replace(/^#/, ''), vendedor: vv, bultos: 1 };
       if (e.pedido && (yaCargados().has(vv + '|' + e.pedido) || (api.pedidosCargados && (await api.pedidosCargados([guardaId(vv, e.pedido)]).catch(() => new Set())).size))) { bt.disabled = false; bt.textContent = 'Crear y ver etiqueta'; $('umsg2').textContent = 'El pedido ' + e.pedido + ' ya está cargado.'; return; }
       try {
         const [c] = await geocodificar([e]).catch(() => [null]);
