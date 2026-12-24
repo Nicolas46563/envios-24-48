@@ -75,7 +75,7 @@ set('nd','Nicolas Sanchez'); set('ndir','Senillosa 58 3A'); set('nentre',''); se
 await document.getElementById('fnuevo').onsubmit({preventDefault(){}, target:{querySelector:()=>mk('b')}}); await tick(6);
 const id1 = Object.keys(db.paquetes)[0];
 ok(/^ENV-[A-Z0-9]{6}$/.test(id1) && h==='#etiqueta/'+id1,'crea paquete y abre etiqueta '+id1);
-ok((app._h.match(/<svg/g)||[]).length===2 && app._h.includes('<b>Cliente</b>') && app._h.includes('<b>Rider</b>'),'etiqueta con QR del rider y del cliente');
+ok((app._h.match(/<svg/g)||[]).length===1,'etiqueta con un solo QR (el del cliente espera la versión reducida)');
 ok(app._h.includes('<svg') && app._h.includes('Senillosa 58 3A') && R().includes('pedíselo al administrador'),'etiqueta con QR e instructivo');
 ok(R().includes('Tel. 11 5555-1234') && R().includes('Si no se puede entregar, devolver a') && R().includes('Mate y Tea · Senillosa 58 3A, Caballito · Tel. 11 4444-0000'),'etiqueta con teléfono del destinatario y datos de devolución');
 ok(m.telVer('1140883819')==='11 4088-3819' && m.telVer('+54 9 11 5162 8410')==='11 5162-8410' && m.telVer('2215551234')==='221 555-1234' && m.telVer('x12')==='x12','teléfono legible');

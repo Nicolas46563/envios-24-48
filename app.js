@@ -945,9 +945,9 @@ function etiquetaHTML(p) {
     <div class="cod">${esc(p.codigo)}</div>
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}${p.cp ? ' · CP ' + esc(p.cp) : ''}</div><div class="reg">${esc(regionDe(p))}</div>
       ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(telVer(p.tel))}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
-    <div class="qrs${p.seg ? '' : ' uno'}"><div class="qr"><b>Rider</b>${qrSvg(BASE() + '#p/' + p.id)}<span>Escaneá al retirar y al entregar</span></div>${p.seg ? `<div class="qr"><b>Cliente</b>${qrSvg(linkSeg(p))}<span>Seguí tu envío y avisá que lo recibiste</span></div>` : ''}</div>
+    <div class="qrs uno"><div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div></div>
     <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(telVer(remDe(p).tel)) : ''}</div>
-    <div class="ft"><b>Rider</b> · Escaneá tu QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
+    <div class="ft"><b>Chofer</b> · Escaneá el QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
   </div>`;
 }
 function vistaEtiqueta(app, id) {
@@ -1303,9 +1303,7 @@ function pintarMsgs() {
   const fin = V.sg.hitos && (V.sg.hitos.entregado || V.sg.hitos.devuelto);
   const escribiendo = document.activeElement && document.activeElement.id === 'stxt';
   if (escribiendo && el.querySelector('#stxt')) { const lst = el.querySelector('.lista'); if (lst) lst.innerHTML = burbujas(V.msgs); return; }
-  const yaRecibi = confirmoCliente(V.msgs);
-  el.innerHTML = `${fin ? '' : `<div class="card recibi">${yaRecibi ? '<h2>Gracias, ya avisaste que lo recibiste</h2><p class="small mute">Queda registrado con la hora.</p>' : `<h2>¿Ya te llegó?</h2><p class="small mute">Si el paquete ya está en tus manos, avisanos con un toque. Sirve aunque el rider no haya podido marcarlo.</p><button type="button" class="main big" id="brecibi">Lo recibí</button>`}</div>`}
-    <div class="card"><h2>Mensajes con ${esc(V.sg.chofer || 'el chofer')}</h2>
+  el.innerHTML = `<div class="card"><h2>Mensajes con ${esc(V.sg.chofer || 'el chofer')}</h2>
     <div class="lista">${burbujas(V.msgs)}</div>
     ${fin ? '<p class="small mute">El envío ya terminó.</p>' : `<div class="row" style="margin-top:8px">${[RAPIDAS.hoy, RAPIDAS.manana, 'Estoy en casa', 'Llamame al llegar', 'Dejalo con el encargado'].map(t => `<button type="button" data-rap="${esc(t)}">${esc(t)}</button>`).join('')}</div>
     <form id="sform" class="row" style="margin-top:8px;flex-wrap:nowrap"><input id="stxt" maxlength="300" placeholder="Escribile al chofer" autocomplete="off" aria-label="Mensaje al chofer"><button type="submit" class="main">Enviar</button></form>
