@@ -75,12 +75,22 @@ set('nd','Nicolas Sanchez'); set('ndir','Senillosa 58 3A'); set('nentre',''); se
 await document.getElementById('fnuevo').onsubmit({preventDefault(){}, target:{querySelector:()=>mk('b')}}); await tick(6);
 const id1 = Object.keys(db.paquetes)[0];
 ok(/^ENV-[A-Z0-9]{6}$/.test(id1) && h==='#etiqueta/'+id1,'crea paquete y abre etiqueta '+id1);
+ok((app._h.match(/<svg/g)||[]).length===2 && app._h.includes('<b>Cliente</b>') && app._h.includes('<b>Rider</b>'),'etiqueta con QR del rider y del cliente');
 ok(app._h.includes('<svg') && app._h.includes('Senillosa 58 3A') && R().includes('pedíselo al administrador'),'etiqueta con QR e instructivo');
 ok(R().includes('Tel. 11 5555-1234') && R().includes('Si no se puede entregar, devolver a') && R().includes('Mate y Tea · Senillosa 58 3A, Caballito · Tel. 11 4444-0000'),'etiqueta con teléfono del destinatario y datos de devolución');
 ok(m.telVer('1140883819')==='11 4088-3819' && m.telVer('+54 9 11 5162 8410')==='11 5162-8410' && m.telVer('2215551234')==='221 555-1234' && m.telVer('x12')==='x12','teléfono legible');
 ok(m.regionDe({cp:'B1646', barrio:'San Fernando', zona:'CABA · 24 h'}).startsWith('GBA') && m.regionDe({cp:'1646'}).startsWith('GBA') && m.regionDe({cp:'1424'})==='CABA' && m.regionDe({cp:'', barrio:'Caballito'})==='CABA' && m.regionDe({barrio:'San Fernando'}).startsWith('GBA'),'región por CP o barrio');
 ok(R().includes('Caballito · CP C1424') && app._h.includes('<div class="reg">CABA</div>'),'etiqueta con código postal y CABA/GBA');
 ok(db.paquetes[id1].remitente?.tel==='11 4444 0000' && JSON.parse(ls['rem:mate y tea']).dir==='Senillosa 58 3A, Caballito','remitente guardado y recordado por vendedor');
+{ const t0 = Date.now(), d0 = (await import('./app.js')).resumenDia;
+  const L = [{ codigo:'ENV-A', destinatario:'Ana P', vendedor:'Mate y Tea', creado:t0, seg:'s1', retirado:{t:t0, chofer:'Rider Uno'}, entregado:{t:t0+30*60000, chofer:'Rider Uno'} },
+             { codigo:'ENV-B', destinatario:'Beto Q', vendedor:'Otra', creado:t0, seg:'s2', retirado:{t:t0, chofer:'Rider Dos'}, intentos:[{t:t0, chofer:'Rider Dos', motivo:'ausente'}] },
+             { codigo:'ENV-C', destinatario:'Caro R', vendedor:'Mate y Tea', creado:t0, seg:'s3' }];
+  const dia = new Date(t0); const dd = dia.getFullYear()+'-'+String(dia.getMonth()+1).padStart(2,'0')+'-'+String(dia.getDate()).padStart(2,'0');
+  const r = d0(L, dd, { s1:{ok:true,t:t0+31*60000} });
+  ok(r.creados===3 && r.entregados===1 && r.fallidos===1 && r.sin===1 && r.camino===1 && r.confirmados===1 && r.promedioMin===30 && r.riders['Rider Uno'].entregados===1 && r.riders['Rider Dos'].enMano===1 && r.vendedores['Mate y Tea'].activos===1,'tablero: resumen del día');
+  const csv = m.csvDe(m.filasExcel(L, { s1:{ok:true} }));
+  ok(csv.split('\n').length===4 && csv.includes('Cliente confirmó') && csv.includes('ENV-A;') && /ENV-A.*;Sí$/m.test(csv),'tablero: exportación a Excel'); }
 if (process.env.ETQ_OUT) (await import('node:fs')).writeFileSync(process.env.ETQ_OUT, app._h);
 // segundo paquete
 h='#panel'; listeners.hashchange(); await tick();

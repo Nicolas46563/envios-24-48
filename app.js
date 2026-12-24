@@ -206,7 +206,7 @@ function ruta() {
   if (h.startsWith('vend/')) return { v: 'vendedor', nombre: h.slice(5) };
   if (h.startsWith('s/')) return { v: 'seguir', tok: h.slice(2).split(/[/?]/)[0] };
   if (h.startsWith('imprimir/')) return { v: 'imprimir', carga: h.slice(9) };
-  if (['panel', 'ruta', 'usuarios', 'imprimir', 'cargar', 'rutas'].includes(h)) return { v: h };
+  if (['panel', 'ruta', 'usuarios', 'imprimir', 'cargar', 'rutas', 'tablero'].includes(h)) return { v: h };
   return { v: 'inicio' };
 }
 const ir = h => { if (location.hash === '#' + h) render(); else location.hash = h; };
@@ -214,7 +214,7 @@ const ir = h => { if (location.hash === '#' + h) render(); else location.hash = 
 // ---------- arranque ----------
 export function iniciar(laApi) {
   api = laApi;
-  addEventListener('hashchange', () => { borrarPend = null; if (ruta().v !== 'cargar' && vistaCargar.st && vistaCargar.st.paso !== 'trabajando') vistaCargar.st = null; render(); });
+  addEventListener('hashchange', () => { borrarPend = null; if (ruta().v !== 'tablero') soltarConfirmaciones(); if (ruta().v !== 'cargar' && vistaCargar.st && vistaCargar.st.paso !== 'trabajando') vistaCargar.st = null; render(); });
   addEventListener('storage', e => { if (e.key === claveLote() && ruta().v === 'ruta') render(); });
   api.onUser(async u => {
     desuscribir.forEach(f => { try { f(); } catch {} }); desuscribir = [];
@@ -247,7 +247,7 @@ function barra() {
   if (!usuario || !perfil) { b.hidden = true; return; }
   const v = ruta().v, l = [];
   if (v === 'seguir') { b.hidden = true; return; }
-  if (esAdmin()) l.push(['panel', 'Panel'], ['cargar', 'Cargar'], ['rutas', 'Rutas'], ['ruta', 'Mi ruta'], ['imprimir', 'Imprimir'], ['usuarios', 'Usuarios']);
+  if (esAdmin()) l.push(['tablero', 'Tablero'], ['panel', 'Panel'], ['cargar', 'Cargar'], ['rutas', 'Rutas'], ['ruta', 'Mi ruta'], ['imprimir', 'Imprimir'], ['usuarios', 'Usuarios']);
   else if (rol() === 'chofer') l.push(['ruta', 'Mi ruta']);
   else if (rol() === 'vendedor') l.push(['inicio', 'Mis envíos'], ['cargar', 'Cargar'], ['imprimir', 'Imprimir']);
   b.hidden = false;
@@ -273,6 +273,7 @@ export function render() {
   if (r.v === 'cargar' && (esAdmin() || rol() === 'vendedor')) return vistaCargar(app);
   if (r.v === 'rutas' && esAdmin()) return vistaRutas(app);
   if (r.v === 'usuarios' && esAdmin()) return vistaUsuarios(app);
+  if (r.v === 'tablero' && esAdmin()) return vistaTablero(app);
   if (r.v === 'panel' && esAdmin()) return vistaPanel(app);
   if (r.v === 'ruta' && maneja()) return vistaRuta(app);
   if (esAdmin()) return vistaPanel(app);
@@ -545,6 +546,8 @@ function vigilarPos(on) {
 // Mensajes de los clientes: el chofer escucha los de los paquetes que tiene.
 const chats = {};
 const RAPIDAS = { hoy: 'Lo recibo hoy', manana: 'Mejor mañana' };
+export const RECIBI = 'Lo recibí';
+export const confirmoCliente = l => (l || []).some(m => m.de === 'cliente' && m.txt === RECIBI);
 function escucharChats(lista) {
   const porTok = {}; lista.filter(p => p.seg).forEach(p => { porTok[p.seg] = p.id; });
   Object.keys(chats).forEach(t => { if (!porTok[t]) { try { chats[t].off(); } catch {} delete chats[t]; } });
@@ -942,9 +945,9 @@ function etiquetaHTML(p) {
     <div class="cod">${esc(p.codigo)}</div>
     <div class="dst"><div class="nom">${esc(p.destinatario)}</div><div class="dir">${esc(p.direccion)}</div><div class="dir">${esc(p.barrio)}${p.cp ? ' · CP ' + esc(p.cp) : ''}</div><div class="reg">${esc(regionDe(p))}</div>
       ${p.entre ? `<div>entre ${esc(p.entre)}</div>` : ''}${p.tel ? `<div class="tel">Tel. ${esc(telVer(p.tel))}</div>` : ''}${p.notas ? `<div class="small"><b>Ojo:</b> ${esc(String(p.notas).slice(0, 90))}</div>` : ''}<div class="small">Vende: ${esc(p.vendedor)}${p.pedido ? ' · pedido ' + esc(p.pedido) : ''} · ${esc(p.bultos || 1)} bulto${(p.bultos || 1) > 1 ? 's' : ''} · ${esc(fecha(p.creado))}</div></div>
-    <div class="qr">${qrSvg(BASE() + '#p/' + p.id)}</div>
+    <div class="qrs${p.seg ? '' : ' uno'}"><div class="qr"><b>Rider</b>${qrSvg(BASE() + '#p/' + p.id)}<span>Escaneá al retirar y al entregar</span></div>${p.seg ? `<div class="qr"><b>Cliente</b>${qrSvg(linkSeg(p))}<span>Seguí tu envío y avisá que lo recibiste</span></div>` : ''}</div>
     <div class="dev"><b>Si no se puede entregar, devolver a</b><br>${esc(p.vendedor)}${remDe(p) && remDe(p).dir ? ' · ' + esc(remDe(p).dir) : ''}${remDe(p) && remDe(p).tel ? ' · Tel. ' + esc(telVer(remDe(p).tel)) : ''}</div>
-    <div class="ft"><b>Chofer</b> · Escaneá el QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
+    <div class="ft"><b>Rider</b> · Escaneá tu QR al retirar y al entregar, y tocá el botón. Si no tenés acceso, pedíselo ${esc(CONTACTO_ACCESO)}. Sin batería o sin señal: usá los datos impresos en esta etiqueta.</div>
   </div>`;
 }
 function vistaEtiqueta(app, id) {
@@ -1300,7 +1303,9 @@ function pintarMsgs() {
   const fin = V.sg.hitos && (V.sg.hitos.entregado || V.sg.hitos.devuelto);
   const escribiendo = document.activeElement && document.activeElement.id === 'stxt';
   if (escribiendo && el.querySelector('#stxt')) { const lst = el.querySelector('.lista'); if (lst) lst.innerHTML = burbujas(V.msgs); return; }
-  el.innerHTML = `<div class="card"><h2>Mensajes con ${esc(V.sg.chofer || 'el chofer')}</h2>
+  const yaRecibi = confirmoCliente(V.msgs);
+  el.innerHTML = `${fin ? '' : `<div class="card recibi">${yaRecibi ? '<h2>Gracias, ya avisaste que lo recibiste</h2><p class="small mute">Queda registrado con la hora.</p>' : `<h2>¿Ya te llegó?</h2><p class="small mute">Si el paquete ya está en tus manos, avisanos con un toque. Sirve aunque el rider no haya podido marcarlo.</p><button type="button" class="main big" id="brecibi">Lo recibí</button>`}</div>`}
+    <div class="card"><h2>Mensajes con ${esc(V.sg.chofer || 'el chofer')}</h2>
     <div class="lista">${burbujas(V.msgs)}</div>
     ${fin ? '<p class="small mute">El envío ya terminó.</p>' : `<div class="row" style="margin-top:8px">${[RAPIDAS.hoy, RAPIDAS.manana, 'Estoy en casa', 'Llamame al llegar', 'Dejalo con el encargado'].map(t => `<button type="button" data-rap="${esc(t)}">${esc(t)}</button>`).join('')}</div>
     <form id="sform" class="row" style="margin-top:8px;flex-wrap:nowrap"><input id="stxt" maxlength="300" placeholder="Escribile al chofer" autocomplete="off" aria-label="Mensaje al chofer"><button type="submit" class="main">Enviar</button></form>
@@ -1311,10 +1316,89 @@ function pintarMsgs() {
     catch { const s = $('sm'); if (s) { s.className = 'small err'; s.textContent = 'No se pudo enviar. Revisá la conexión y probá de nuevo.'; } }
   };
   el.querySelectorAll('[data-rap]').forEach(b => b.onclick = () => mandar(b.dataset.rap));
+  const br = $('brecibi'); if (br) br.onclick = () => { br.disabled = true; br.textContent = 'Avisando…'; mandar(RECIBI); };
   const f = $('sform'); if (f) f.onsubmit = ev => { ev.preventDefault(); mandar($('stxt').value); };
 }
 const burbujas = l => l.length ? l.map(m => `<div class="burbuja ${m.de === 'cliente' ? 'yo' : 'ella'}"><span class="small mute">${m.de === 'cliente' ? 'Vos' : esc(m.quien || 'Chofer')} · ${esc(horaMsg(tsMs(m.t)))}</span><br>${esc(m.txt)}</div>`).join('') : '<p class="small mute">Si pasa algo (no vas a estar, cambió el horario, el timbre no anda) avisale acá.</p>';
 
+// ---------- tablero ----------
+// Números del día en vivo (los paquetes ya llegan en tiempo real) y avisos de "Lo recibí" de los clientes.
+const confirm = {}; // token -> { off, ok, t }
+function soltarConfirmaciones() { Object.values(confirm).forEach(c => { try { c.off(); } catch {} }); Object.keys(confirm).forEach(k => delete confirm[k]); }
+function escucharConfirmaciones(lista) {
+  const vivos = new Set(lista.map(p => p.seg));
+  Object.keys(confirm).forEach(t => { if (!vivos.has(t)) { try { confirm[t].off(); } catch {} delete confirm[t]; } });
+  lista.forEach(p => {
+    if (confirm[p.seg]) return;
+    const c = confirm[p.seg] = { ok: false, t: 0, off: () => {} };
+    c.off = api.escucharMensajes(p.seg, l => {
+      const m = (l || []).find(x => x.de === 'cliente' && x.txt === RECIBI);
+      const ok = !!m, t = m ? tsMs(m.t) : 0;
+      if (ok !== c.ok) { c.ok = ok; c.t = t; if (ruta().v === 'tablero') pintar(); }
+    }, () => {});
+  });
+}
+export function resumenDia(lista, dia, confirmados) {
+  const de = t => t && diaDe(t) === dia;
+  const r = { creados: 0, sin: 0, camino: 0, entregados: 0, fallidos: 0, devolver: 0, confirmados: 0, tiempos: [], riders: {}, vendedores: {}, eventos: [] };
+  const rid = n => r.riders[n] ||= { nombre: n, retirados: 0, entregados: 0, enMano: 0, fallidos: 0 };
+  const ven = n => r.vendedores[n] ||= { nombre: n, activos: 0, entregados: 0, fallidos: 0 };
+  lista.forEach(p => {
+    const e = estado(p)[1], h = tenedor(p);
+    if (de(p.creado)) { r.creados++; r.eventos.push({ t: p.creado, txt: 'Creado ' + p.codigo + ' para ' + primerNombre(p.destinatario) + ' (' + p.vendedor + ')' }); }
+    if (!p.retirado) r.sin++;
+    else if (!p.entregado && !(p.devolucion && p.devolucion.hecha)) { r.camino++; if (h && h !== 'Depósito') rid(h).enMano++; }
+    if (p.devolucion && !p.devolucion.hecha) r.devolver++;
+    if (p.retirado && de(p.retirado.t)) { rid(p.retirado.chofer).retirados++; r.eventos.push({ t: p.retirado.t, txt: p.retirado.chofer + ' retiró ' + p.codigo }); }
+    (p.intentos || []).filter(i => de(i.t)).forEach(i => { r.fallidos++; rid(i.chofer).fallidos++; ven(p.vendedor).fallidos++; r.eventos.push({ t: i.t, txt: i.chofer + ' no pudo entregar ' + p.codigo + ': ' + (MOTIVOS[i.motivo] || i.motivo) }); });
+    if (p.entregado && de(p.entregado.t)) {
+      r.entregados++; rid(p.entregado.chofer).entregados++; ven(p.vendedor).entregados++;
+      if (p.retirado) r.tiempos.push(p.entregado.t - p.retirado.t);
+      r.eventos.push({ t: p.entregado.t, txt: p.entregado.chofer + ' entregó ' + p.codigo });
+    }
+    if (!p.entregado && !(p.devolucion && p.devolucion.hecha)) ven(p.vendedor).activos++;
+    const c = confirmados && confirmados[p.seg];
+    if (c && c.ok) { r.confirmados++; if (de(c.t)) r.eventos.push({ t: c.t, txt: primerNombre(p.destinatario) + ' avisó que recibió ' + p.codigo }); }
+  });
+  r.promedioMin = r.tiempos.length ? Math.round(r.tiempos.reduce((a, b) => a + b, 0) / r.tiempos.length / 60000) : null;
+  r.eventos.sort((a, b) => b.t - a.t);
+  return r;
+}
+const COLS = [['codigo', 'Código'], ['dia', 'Día'], ['vendedor', 'Vendedor'], ['destinatario', 'Destinatario'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['cp', 'CP'], ['tel', 'Teléfono'], ['zona', 'Zona'], ['estado', 'Estado'], ['rider', 'Rider'], ['retirado', 'Retirado'], ['entregado', 'Entregado'], ['intentos', 'Intentos'], ['cliente', 'Cliente confirmó']];
+export function filasExcel(lista, confirmados) {
+  const f = t => t ? fecha(t) + ' ' + hora(t) : '';
+  return lista.map(p => ({ codigo: p.codigo, dia: p.dia, vendedor: p.vendedor, destinatario: p.destinatario, direccion: p.direccion, barrio: p.barrio, cp: p.cp || '', tel: p.tel || '', zona: p.zona || '', estado: estado(p)[1], rider: (p.entregado && p.entregado.chofer) || tenedor(p) || '', retirado: f(p.retirado && p.retirado.t), entregado: f(p.entregado && p.entregado.t), intentos: (p.intentos || []).length, cliente: confirmados && confirmados[p.seg] && confirmados[p.seg].ok ? 'Sí' : '' }));
+}
+export function csvDe(filas) {
+  const q = v => { const s = String(v ?? ''); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  return '\ufeff' + [COLS.map(c => c[1]).join(';')].concat(filas.map(r => COLS.map(c => q(r[c[0]])).join(';'))).join('\n');
+}
+function vistaTablero(app) {
+  const lista = Object.values(paq);
+  escucharConfirmaciones(lista.filter(p => p.seg).sort((a, b) => (b.creado || 0) - (a.creado || 0)).slice(0, 80));
+  const d = vistaTablero.dia || hoy(), r = resumenDia(lista, d, confirm);
+  const dias = ultimosDias(DIAS_VISIBLES);
+  const tarj = [['Creados', r.creados, ''], ['Sin retirar', r.sin, ''], ['En camino', r.camino, ''], ['Entregados', r.entregados, 'ok'], ['Intentos fallidos', r.fallidos, r.fallidos ? 'warn' : ''], ['Para devolver', r.devolver, r.devolver ? 'warn' : ''], ['Confirmó el cliente', r.confirmados, 'ok'], ['Retiro a entrega', r.promedioMin == null ? '–' : r.promedioMin + ' min', '']];
+  const filasR = Object.values(r.riders).sort((a, b) => b.entregados - a.entregados);
+  const filasV = Object.values(r.vendedores).sort((a, b) => b.activos - a.activos);
+  app.innerHTML = `<div class="row sp"><h1 style="margin:0">Tablero</h1>
+      <div class="row"><select id="tdia" aria-label="Día">${dias.map(x => `<option value="${x}" ${x === d ? 'selected' : ''}>${x === hoy() ? 'Hoy' : x.split('-').reverse().slice(0, 2).join('/')}</option>`).join('')}</select>
+      <button id="tcsv">Descargar Excel</button><button id="tcop">Copiar tabla</button></div></div>
+    <p class="small mute" id="tmsg" style="margin:6px 0 0">Se actualiza solo con cada escaneo. Últimos ${DIAS_VISIBLES} días cargados.</p>
+    <div class="tarjetas">${tarj.map(([t, v, k]) => `<div class="card tj"><span class="small mute">${t}</span><b class="${k}">${esc(v)}</b></div>`).join('')}</div>
+    <div class="grid two">
+      <div class="card"><h2>Riders</h2>${filasR.length ? `<table class="tb"><thead><tr><th>Rider</th><th>Retiró</th><th>Entregó</th><th>En mano</th><th>Fallidos</th></tr></thead><tbody>${filasR.map(x => `<tr><td>${esc(x.nombre)}</td><td>${x.retirados}</td><td>${x.entregados}</td><td>${x.enMano}</td><td>${x.fallidos}</td></tr>`).join('')}</tbody></table>` : '<p class="small mute">Todavía no hay movimientos de riders este día.</p>'}
+        <h2 style="margin-top:18px">Vendedores</h2>${filasV.length ? `<table class="tb"><thead><tr><th>Vendedor</th><th>Activos</th><th>Entregados</th><th>Fallidos</th></tr></thead><tbody>${filasV.map(x => `<tr><td>${esc(x.nombre)}</td><td>${x.activos}</td><td>${x.entregados}</td><td>${x.fallidos}</td></tr>`).join('')}</tbody></table>` : '<p class="small mute">Sin envíos.</p>'}</div>
+      <div class="card"><h2>Movimientos</h2>${r.eventos.length ? r.eventos.slice(0, 40).map(e => `<div class="row sp pk"><span>${esc(e.txt)}</span><span class="small mute">${esc(hora(e.t))}</span></div>`).join('') : '<p class="small mute">Sin movimientos este día.</p>'}</div>
+    </div>`;
+  $('tdia').onchange = e => { vistaTablero.dia = e.target.value; render(); };
+  const csv = () => csvDe(filasExcel(lista.sort((a, b) => (a.creado || 0) - (b.creado || 0)), confirm));
+  $('tcsv').onclick = () => {
+    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv()], { type: 'text/csv;charset=utf-8' })); a.download = 'envios-' + hoy() + '.csv'; document.body.appendChild(a); a.click(); a.remove(); }
+    catch { $('tmsg').textContent = 'No se pudo descargar. Probá con Copiar tabla y pegala en Excel.'; }
+  };
+  $('tcop').onclick = async () => { try { await navigator.clipboard.writeText(csv().replace(/^\ufeff/, '').replace(/;/g, '\t')); $('tmsg').textContent = 'Copiada. Pegala en Excel o en Google Sheets.'; } catch { $('tmsg').textContent = 'No se pudo copiar.'; } };
+}
 function vistaUsuarios(app) {
   const orden = { admin: 0, chofer: 1, vendedor: 2 };
   const lista = [...usuarios].sort((a, b) => (orden[a.rol] - orden[b.rol]) || String(a.nombre).localeCompare(b.nombre));

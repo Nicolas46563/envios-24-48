@@ -47,8 +47,12 @@ a{color:inherit}
 .etq .dst{padding:1mm 4mm}
 .etq .dst .nom{font-size:17px;font-weight:700}
 .etq .dst .dir{font-size:16px}
-.etq .qr{display:flex;justify-content:center;padding:2mm 0}
-.etq .qr svg{width:44mm;height:44mm}
+.etq .qrs{display:grid;grid-template-columns:1fr 1fr;gap:2mm;padding:1mm 3mm}
+.etq .qrs.uno{grid-template-columns:1fr}
+.etq .qr{display:flex;flex-direction:column;align-items:center;text-align:center;font-size:10px;line-height:1.2}
+.etq .qr b{font-size:12px}
+.etq .qr svg{width:38mm;height:38mm}
+.etq .qrs.uno .qr svg{width:44mm;height:44mm}
 .etq .dst .reg{font-size:14px;font-weight:700;text-transform:uppercase}
 .etq .dst .tel{font-size:16px;font-weight:700}
 .etq .dev{margin:auto 3mm 2mm;border:2px dashed #111;border-radius:6px;padding:1.5mm 3mm;font-size:12px;line-height:1.3}
@@ -83,3 +87,12 @@ progress{height:14px;accent-color:var(--acc)}
 .pasos li{font-size:13px;color:var(--mute);border-top:4px solid var(--line);padding-top:6px}
 .pasos li.on{color:var(--ink);border-color:var(--acc);font-weight:600}
 .leaflet-tooltip{font:600 13px system-ui,sans-serif}
+
+.tarjetas{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:12px 0}
+.tarjetas .card{margin:0;padding:12px}
+.tj b{display:block;font-size:28px;line-height:1.1;margin-top:4px}
+.tj b.ok{color:var(--ok)}.tj b.warn{color:var(--err)}
+.tb{width:100%;border-collapse:collapse;font-size:14px}
+.tb th,.tb td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+.tb td:not(:first-child),.tb th:not(:first-child){text-align:right}
+.recibi{border-color:var(--acc)}
